@@ -1,5 +1,6 @@
-// herdr-commander. Inside herdr (HERDR_ENV=1) the herdr features switch on;
-// outside herdr the gate stays closed and every hook passes through.
+// herdr-commander. Inside herdr (HERDR_ENV=1), or a terminal of the herdr app
+// (HC_TERMINAL_ID, herdr-core), the herdr features switch on; outside both the
+// gate stays closed and every hook passes through.
 //
 // With the `takeover` switch on (the default), Claude's own tools go through
 // herdr: Agent with a herdr worker type opens a worker pane under a herdr id,
@@ -110,6 +111,11 @@ let lastPromptAt: number | null = null
 let briefedRole: Role | null = null
 /** This process's herdr pane from its environment, null outside herdr; undefined until read. */
 let paneEnv: Gate | null | undefined
+/** Which herdr this process runs in, once envPane has found it: `hc` is the herdr app. */
+let paneHost: 'herdr' | 'hc' | null = null
+/** When a herdr app lookup last failed (envPane asks again after HC_RETRY_MS). */
+let hcFailedAt: number | null = null
+const HC_RETRY_MS = 30000
 /** A gate being rebuilt after a conversation switch (see gateOf), shared by the hooks that ask meanwhile. */
 let adopting: Promise<Gate> | null = null
 /**
@@ -159,15 +165,38 @@ function later($: EngineInterface, fn: () => Promise<unknown>): void {
   })
 }
 
-/** The herdr pane this process runs in, from its environment (which never changes), or null. */
+/**
+ * The herdr pane this process runs in, from its environment (which never
+ * changes), or null. In the herdr app the environment names only the terminal
+ * (HC_TERMINAL_ID); its workspace (the app's space) comes from the bridge, and
+ * a failed lookup is asked again later rather than taken as "not in herdr".
+ */
 async function envPane($: EngineInterface): Promise<Gate | null> {
-  if (paneEnv === undefined) {
-    const isHerdr = (await $.env.get('HERDR_ENV')) === '1'
+  if (paneEnv !== undefined) {
+    return paneEnv
+  }
+  const role: Role = (await $.env.get('HERDR_COMMANDER_ROLE')) === 'worker' ? 'worker' : 'plain'
+  if ((await $.env.get('HERDR_ENV')) === '1') {
     const paneId = (await $.env.get('HERDR_PANE_ID')) ?? ''
     const workspaceId = (await $.env.get('HERDR_WORKSPACE_ID')) ?? paneId.split(':')[0] ?? ''
-    const role: Role = (await $.env.get('HERDR_COMMANDER_ROLE')) === 'worker' ? 'worker' : 'plain'
-    paneEnv = isHerdr && paneId !== '' && workspaceId !== '' ? { inHerdr: true, paneId, workspaceId, role } : null
+    paneEnv = paneId !== '' && workspaceId !== '' ? { inHerdr: true, paneId, workspaceId, role } : null
+    paneHost = paneEnv ? 'herdr' : null
+    return paneEnv
   }
+  if (!(await $.env.get('HC_TERMINAL_ID'))) {
+    paneEnv = null
+    return paneEnv
+  }
+  if (hcFailedAt !== null && (await $.clock.now()) - hcFailedAt < HC_RETRY_MS) {
+    return null
+  }
+  const here = await bridge<{ inside: boolean; pane?: string; workspace?: string }>($, 'whereami', {}, false, 15000).catch(() => null)
+  if (here === null) {
+    hcFailedAt = await $.clock.now()
+    return null
+  }
+  paneEnv = here.inside && here.pane && here.workspace ? { inHerdr: true, paneId: here.pane, workspaceId: here.workspace, role } : null
+  paneHost = paneEnv ? 'hc' : null
   return paneEnv
 }
 
@@ -748,6 +777,10 @@ export const register: Register = (on, rawOptions) => {
     await registerSpawnTool($, role)
     if (options.takeover && role !== 'worker') {
       for (const spec of AGENT_SPECS) {
+        if (paneHost === 'hc' && spec.name === 'codex-worker') {
+          // Codex reports no state to the herdr app: the bridge refuses Codex workers there.
+          continue
+        }
         await $.agent.register({ name: spec.name, description: spec.description, prompt: spec.prompt }).catch(() => null)
       }
       await cachedLaunchers($)
@@ -1022,7 +1055,7 @@ export const register: Register = (on, rawOptions) => {
       const g = await gateOf($)
       const id = String(e.task_id ?? e.shell_id ?? '')
       const workers = await read($, stWorkers)
-      const ours = id.startsWith('herdr-') || PANE_ID.test(id) || workers.some(one => one.name === id || one.agentName === id)
+      const ours = id.startsWith('herdr-') || PANE_ID.test(id) || workers.some(one => one.name === id || one.agentName === id || one.paneId === id)
       if (!g.inHerdr || e.agentId || !ours) {
         return next(e)
       }

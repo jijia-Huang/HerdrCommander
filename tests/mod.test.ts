@@ -50,6 +50,64 @@ describe('outside herdr nothing changes', () => {
   })
 })
 
+describe('inside the herdr app (herdr-core)', () => {
+  const HC_ENV = { HC_TERMINAL_ID: 't4', HC_TERMINAL_SOCKET: '\\\\.\\pipe\\herdr-core-x-default.sock', HERDR_BRIDGE_RUNTIME: 'C:/rt' }
+  const HERE = { inside: true, host: 'hc', pane: 't4', workspace: 'spX' }
+
+  test('a terminal is a pane: the bridge names its workspace, and Codex workers are not offered', async ($, on) => {
+    const world = worldOf(on, HC_ENV)
+    world.replies.whereami = HERE
+    mock.clock(on)
+    await $.session.start(SESSION)
+
+    expect(world.commands).toEqual(['commander'])
+    expect(world.tools).toEqual(['herdr_worker_spawn'])
+    expect(world.agentTypes).toEqual(['claude-worker'])
+    expect(world.bridge.filter(call => call.command === 'whereami')).toHaveLength(1)
+    await $.command.run(command('commander'))
+    expect(world.bridge.find(call => call.command === 'claim')?.flags).toEqual(['--pane', 't4', '--workspace', 'spX', '--role', 'plain'])
+  })
+
+  test('a worker terminal is a worker', async ($, on) => {
+    const world = worldOf(on, { ...HC_ENV, HERDR_COMMANDER_ROLE: 'worker' })
+    world.replies.whereami = HERE
+    world.replies['worker-session'] = { recorded: true }
+    const clock = mock.clock(on)
+    await $.session.start(SESSION)
+    await clock.advance(1)
+
+    expect(world.commands).toEqual([])
+    expect(world.agentTypes).toEqual([])
+    expect(world.bridge.find(call => call.command === 'worker-session')?.flags).toEqual(['--pane', 't4', '--workspace', 'spX', '--role', 'worker'])
+  })
+
+  test('a failed lookup leaves it outside for now and is asked again later, not taken as "not in herdr"', async ($, on) => {
+    const world = worldOf(on, HC_ENV)
+    world.failures.whereami = { code: 'herdr_missing', message: 'herdr app (hc) is not running' }
+    const clock = mock.clock(on)
+    on('tool.call', () => NATIVE as never)
+    await $.session.start(SESSION)
+    expect(world.commands).toEqual([])
+    await $.tool.call(CALLS.stop as never)
+    expect(world.bridge.filter(call => call.command === 'whereami')).toHaveLength(1)
+
+    delete world.failures.whereami
+    world.replies.whereami = HERE
+    await clock.advance(31000)
+    await $.tool.call(CALLS.stop as never)
+    expect(world.bridge.filter(call => call.command === 'whereami')).toHaveLength(2)
+    expect(world.bridge.some(call => call.command === 'stop' && call.flags.includes('t4'))).toBe(true)
+  })
+
+  test('herdr itself wins over a leaked herdr app variable: no lookup', async ($, on) => {
+    const world = worldOf(on, { ...HERDR_ENV, ...HC_ENV })
+    mock.clock(on)
+    await $.session.start(SESSION)
+    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker'])
+    expect(world.bridge.some(call => call.command === 'whereami')).toBe(false)
+  })
+})
+
 describe('inside herdr with the takeover switch off', () => {
   test('no tool, no agent types, and Agent / SendMessage / TaskStop / background Bash are native', { options: TAKEOVER_OFF }, async ($, on) => {
     const world = worldOf(on, HERDR_ENV)

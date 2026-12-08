@@ -123,6 +123,18 @@ mod 的狀態（`$.state`）是跟著對話走的，而 `session.start` 每個�
 - 代價：剛好在切換那一刻發生的 job 事件，兩邊對話都不會收到通知（新對話會先把現有事件記成「已看過」，避免把舊通知全部重送一次）。
 - 換過去之後，畫面上原本的 Commander 面板會先顯示空的，等新對話第一個動作（送出提示或叫用工具）才更新。
 
+### 在 herdr app 裡（0.5.0 起）
+
+herdr app（`herdr-app.exe`，底層是 herdr-core，CLI 叫 `hc`）開的 terminal 沒有 `HERDR_ENV`、`HERDR_PANE_ID`，只有 `HC_TERMINAL_ID`（例如 `t4`）、`HC_TERMINAL_SOCKET`。0.5.0 起這種 terminal 也算在 herdr 裡：
+
+- **判斷**：mod 先看 `HERDR_ENV=1`（herdr 本身優先）；沒有的話看 `HC_TERMINAL_ID`，再叫 bridge 的 `whereami` 問這個 terminal 在 app 的哪個 space。pane id 就是 terminal 位址（`t4`），workspace 是 terminal 的 `herdr.space` 標籤（app 的 space；沒有標籤的叫 `hc`）。問不到時不會當成「不在 herdr」，30 秒後再問。
+- **bridge**：`bridge/lib/hc.mjs` 直接連 herdr-core 的 named pipe（`HC_TERMINAL_SOCKET`）講 JSON-RPC，一次呼叫約 2 ms，不用另外起 `hc.exe`。只會呼叫 `terminal.*`（list/get/read/send/keys/run/kill/rm/label），不碰 `server.*`、`machine.*`、`file.*`。ops.mjs 裡原本的 herdr 指令在 hc 時由 `herdr.mjs` 轉給 `hc.mjs`，herdr 本身的路徑一行沒動。
+- **開 worker**：一個 `terminal.run`：`powershell -NoLogo -NoProfile -Command <原本打進 pane 的那一行>`，`env` 帶 `HERDR_COMMANDER_ROLE=worker`、`HERDR_COMMANDER_PARENT`、啟動器的 env，標籤複製呼叫者的 `herdr.space`、`herdr.tab`（app 會把它放在同一個分頁），`no_notify`（不然 hc 會自己把通知打進 commander 的輸入框）、`outlive_parent`（跟 herdr 一樣，commander 離開時 worker 留著）。`-NoProfile` 是因為實測載入使用者的 PowerShell profile（conda）時，沒有人在看的 terminal 會一直空白。
+- **送訊息**：`terminal.send` 自己會按 Enter，也會等人還沒送出的草稿、拒絕打進 blocked 的程式，所以 hc 時不補 Enter。
+- **id 判斷**：herdr 的 `w0:p1` 不可能跟原生 id 撞，`t…` 會（例如名字叫 `tester` 的 agent）。hc 時只有真的是一個活著的 terminal 才算 pane。
+- **沒有對應、改成不做事**：`report-agent`、`release-agent`、`report-agent-session`、`report-metadata`、`notification show`（app 自己會讀 Claude 回報的狀態；commander 的 toast 照常）。`agent focus` 回 `unsupported`。
+- **不支援 Codex worker**：Codex 不會把狀態回報給 herdr app（實測 `reported=false`，一開就停在更新提示），bridge 判斷不了它何時好、何時做完，所以 hc 裡拒絕開 Codex worker（`unsupported`），mod 也不註冊 `codex-worker` 類型。Codex commander（`herdr-codex.ps1`、`codex-launch`）照舊只在 herdr 裡能用。
+
 ### Codex 當 commander 或 worker
 
 ```powershell
@@ -166,9 +178,11 @@ Claude 與 Codex 共用同一份 lease（`<runtime>/<workspace>/lease.json`）�
 ## 測試
 
 ```powershell
-cd D:\tool\HerdrCommander\bridge; node --test test/bridge.test.mjs   # 70 項，假 herdr，不碰實機
-cd ..; claude plugin validate .; claude plugin test .                            # 59 項；validate 也會檢查 marketplace.json
+cd D:\tool\HerdrCommander\bridge; node --test test/bridge.test.mjs test/hc.test.mjs   # 70 + 10 項，假 herdr／假 herdr-core pipe，不碰實機
+cd ..; claude plugin validate .; claude plugin test .                            # 63 項；validate 也會檢查 marketplace.json
 ```
+
+在 herdr app 的 terminal 裡跑測試時，也先清掉 `HC_*`（`env -u HC_TERMINAL_SOCKET -u HC_TERMINAL_ID -u HC_SCOPE ...`）。bridge 的測試有假 herdr 時一定走 herdr，hc 的測試用自己的假 pipe；清掉是保險，確保任何漏網的呼叫都不會打到使用者正在用的 herdr app。
 
 在 herdr 的 worker pane 裡跑測試時，要先清掉 `HERDR_*` 環境變數（Git Bash：`env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_WORKSPACE_ID -u HERDR_COMMANDER_ROLE ...`），否則 bridge 會把測試本身當成 worker，開 worker 的測試會失敗。
 

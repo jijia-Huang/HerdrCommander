@@ -5,6 +5,7 @@ import * as ops from './ops.mjs'
 const target = { type: 'string', description: 'pane id (wA:p3) or herdr agent name' }
 
 export const COMMANDS = {
+  whereami: { run: ops.whereami },
   agents: { run: ops.listAgents },
   snapshot: { run: ops.snapshot },
   read: { run: ops.read },

@@ -6,7 +6,8 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
-import { runJson, runText } from './herdr.mjs'
+import * as hc from './hc.mjs'
+import { backend, runJson, runText } from './herdr.mjs'
 import { getLauncher, launchLine, listLaunchers, resolveLaunch } from './launchers.mjs'
 import { BridgeError, CLI_PATH, CODEX_DIR, MCP_PATH, TOOL_ROOT, isInstalledCopy, runtimeRoot } from './paths.mjs'
 import { Store, newId } from './store.mjs'
@@ -50,6 +51,18 @@ export function normalizeAgent(raw) {
     tab_id: raw.tab_id ?? '',
     focused: Boolean(raw.focused),
   }
+}
+
+/**
+ * Whether a name that is no agent's still names a pane: herdr's ids have a
+ * shape no native id has (w0:p1); a herdr app terminal id (t7) could be a
+ * native id or name, so it counts only while such a terminal is live.
+ */
+async function paneIdOf(name) {
+  if (backend() === 'hc') {
+    return hc.exists(name)
+  }
+  return PANE_ID.test(name)
 }
 
 async function rawAgents() {
@@ -120,7 +133,7 @@ async function resolveTarget(target) {
   }
   const agents = await rawAgents()
   const agent = agents.find(one => one.pane_id === target || one.name === target) ?? null
-  if (!agent && !PANE_ID.test(target)) {
+  if (!agent && !(await paneIdOf(target))) {
     throw new BridgeError('no_target', `no agent or pane named ${target}`)
   }
   return { paneId: agent?.pane_id ?? target, agent }
@@ -151,6 +164,18 @@ export async function focus(ctx, { target }) {
   const { paneId } = await resolveTarget(target)
   await runJson(['agent', 'focus', paneId])
   return { pane_id: paneId, focused: true }
+}
+
+/**
+ * Where this process runs, for the Claude mod in the herdr app, whose
+ * environment names only its terminal (HC_TERMINAL_ID): that terminal and its
+ * workspace (the app's space). Under herdr the mod reads HERDR_* instead.
+ */
+export async function whereami() {
+  if (backend() !== 'hc') {
+    return { inside: false }
+  }
+  return hc.whereami()
 }
 
 // Commander lease ------------------------------------------------------------
@@ -349,7 +374,8 @@ function messagePrompt(job, path, pending) {
  */
 async function deliver(paneId, kind, text) {
   await runJson(['agent', 'prompt', paneId, text], { timeoutMs: 15000 })
-  if (kind !== 'codex' && kind !== 'claude') {
+  // The herdr app presses Enter itself once the paste is in.
+  if (backend() === 'hc' || (kind !== 'codex' && kind !== 'claude')) {
     return { nudged: false }
   }
   for (let i = 0; i < 4; i += 1) {
@@ -760,7 +786,7 @@ async function resolveRecipient(ctx, to) {
   }
   const agents = await rawAgents()
   const agent = agents.find(one => one.pane_id === name || one.name === name) ?? null
-  if (!agent && !PANE_ID.test(name)) {
+  if (!agent && !(await paneIdOf(name))) {
     return null
   }
   const paneId = agent?.pane_id ?? name
@@ -1253,6 +1279,9 @@ async function requireMayStart(ctx) {
 
 /** Splits a pane beside the caller and starts the agent there; waits until herdr sees it settle. */
 async function openWorkerPane(ctx, ws, { kind, cwd, direction = 'right', name, model, permissionMode, herdrId, launch = null }) {
+  if (backend() === 'hc') {
+    return openWorkerTerminal(ctx, ws, { kind, cwd, name, model, permissionMode, herdrId, launch })
+  }
   const split = await runJson([
     'pane', 'split', '--pane', ctx.from,
     '--direction', direction === 'down' ? 'down' : 'right',
@@ -1285,6 +1314,28 @@ async function openWorkerPane(ctx, ws, { kind, cwd, direction = 'right', name, m
   if (detected) {
     await runJson(['agent', 'rename', paneId, agentName]).catch(() => {})
   }
+  return { paneId, agentName, detected }
+}
+
+/**
+ * The herdr app's form of openWorkerPane: one terminal that runs the worker's
+ * line, in the caller's space and tab. Codex reports no state to the app, so
+ * the bridge could not tell when it is ready or done: Claude workers only.
+ */
+async function openWorkerTerminal(ctx, ws, { kind, cwd, name, model, permissionMode, herdrId, launch }) {
+  if (kind !== 'claude') {
+    throw new BridgeError('unsupported', 'Codex workers are not available in the herdr app yet (Codex reports no state to it); use a Claude worker, or herdr itself for Codex')
+  }
+  const agentName = workerName(name, kind)
+  const line = launch ? launchLine(launch.argv, claudeArgs(TOOL_ROOT, { model, permissionMode })) : claudeLine(TOOL_ROOT, { model, permissionMode })
+  const env = { HERDR_COMMANDER_ROLE: 'worker', HERDR_COMMANDER_PARENT: ctx.from, ...(launch?.env ?? {}) }
+  const paneId = await hc.open({ from: ctx.from, cwd, env, line, name: agentName })
+  const store = storeFor(ws)
+  store.addOwned({ pane_id: paneId, owner: ctx.from, kind, name: agentName, created_at: now() })
+  if (herdrId) {
+    store.putWorker({ ...store.getWorker(herdrId), pane_id: paneId, agent_name: agentName })
+  }
+  const detected = await waitForAgent(paneId, kind, Number(process.env.HERDR_BRIDGE_START_MS ?? 90000))
   return { paneId, agentName, detected }
 }
 
