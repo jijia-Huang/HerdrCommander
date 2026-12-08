@@ -153,7 +153,7 @@ test('a name that only looks like a terminal id is no target; a live plain termi
   await assert.rejects(ops.read(me, { target: 't4' }), { code: 'no_target' }, 'a finished terminal is gone')
   const read = await ops.read(me, { target: 't3', lines: 15 })
   assert.equal(read.text, 'screen of t3')
-  assert.deepEqual(calls.find(one => one.method === 'terminal.read').params, { terminal: 't3', lines: 15 })
+  assert.deepEqual(calls.find(one => one.method === 'terminal.read').params, { terminal: 't3' }, 'the screen only: no history read that scrolls a full-screen program')
 })
 
 test('a Claude worker opens as one terminal beside the caller: its space and tab, its child, quiet, outliving it', async () => {

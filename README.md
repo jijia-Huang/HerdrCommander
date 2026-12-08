@@ -130,7 +130,8 @@ herdr app（`herdr-app.exe`，底層是 herdr-core，CLI 叫 `hc`）開的 termi
 - **判斷**：mod 先看 `HERDR_ENV=1`（herdr 本身優先）；沒有的話看 `HC_TERMINAL_ID`，再叫 bridge 的 `whereami` 問這個 terminal 在 app 的哪個 space。pane id 就是 terminal 位址（`t4`），workspace 是 terminal 的 `herdr.space` 標籤（app 的 space；沒有標籤的叫 `hc`）。問不到時不會當成「不在 herdr」，30 秒後再問。
 - **bridge**：`bridge/lib/hc.mjs` 直接連 herdr-core 的 named pipe（`HC_TERMINAL_SOCKET`）講 JSON-RPC，一次呼叫約 2 ms，不用另外起 `hc.exe`。只會呼叫 `terminal.*`（list/get/read/send/keys/run/kill/rm/label），不碰 `server.*`、`machine.*`、`file.*`。ops.mjs 裡原本的 herdr 指令在 hc 時由 `herdr.mjs` 轉給 `hc.mjs`，herdr 本身的路徑一行沒動。
 - **開 worker**：一個 `terminal.run`：`powershell -NoLogo -NoProfile -Command <原本打進 pane 的那一行>`，`env` 帶 `HERDR_COMMANDER_ROLE=worker`、`HERDR_COMMANDER_PARENT`、啟動器的 env，標籤複製呼叫者的 `herdr.space`、`herdr.tab`（app 會把它放在同一個分頁），`no_notify`（不然 hc 會自己把通知打進 commander 的輸入框）、`outlive_parent`（跟 herdr 一樣，commander 離開時 worker 留著）。`-NoProfile` 是因為實測載入使用者的 PowerShell profile（conda）時，沒有人在看的 terminal 會一直空白。
-- **送訊息**：`terminal.send` 自己會按 Enter，也會等人還沒送出的草稿、拒絕打進 blocked 的程式，所以 hc 時不補 Enter。
+- **送訊息**：`terminal.send` 自己會按 Enter，也會等人還沒送出的草稿、拒絕打進 blocked 的程式，所以 hc 時不補 Enter。等草稿等到超過呼叫端的逾時（`deliver` 給 15 秒）就當逾時，job 照 herdr 的規則記成 `delivery_unknown`。
+- **讀畫面只讀目前畫面**：hc 讀全螢幕程式（Claude 的 TUI）的歷史，是靠捲動它的畫面（`how: stitched`），正在那個 session 工作的人會看到畫面被捲動。所以 hc 時一律不帶 `lines`，只讀目前畫面；ListAgents 的畫面檔、worker 輸出檔裡的畫面段落都比 herdr 短。
 - **id 判斷**：herdr 的 `w0:p1` 不可能跟原生 id 撞，`t…` 會（例如名字叫 `tester` 的 agent）。hc 時只有真的是一個活著的 terminal 才算 pane。
 - **沒有對應、改成不做事**：`report-agent`、`release-agent`、`report-agent-session`、`report-metadata`、`notification show`（app 自己會讀 Claude 回報的狀態；commander 的 toast 照常）。`agent focus` 回 `unsupported`。
 - **不支援 Codex worker**：Codex 不會把狀態回報給 herdr app（實測 `reported=false`，一開就停在更新提示），bridge 判斷不了它何時好、何時做完，所以 hc 裡拒絕開 Codex worker（`unsupported`），mod 也不註冊 `codex-worker` 類型。Codex commander（`herdr-codex.ps1`、`codex-launch`）照舊只在 herdr 裡能用。

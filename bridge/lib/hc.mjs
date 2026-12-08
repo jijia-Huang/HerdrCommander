@@ -238,11 +238,6 @@ export async function close(id) {
   }
 }
 
-function option(args, name) {
-  const at = args.indexOf(name)
-  return at >= 0 ? args[at + 1] : undefined
-}
-
 /**
  * Runs a herdr command (as ops.mjs spells it) against the herdr app. JSON
  * commands answer in herdr's shape; `text` ones with text. Commands that only
@@ -261,8 +256,9 @@ export async function herdrCommand(args, { text = false, timeoutMs } = {}) {
       return { pane: asPane(await terminal(target)), type: 'pane_info' }
     case 'agent read':
     case 'pane read': {
-      const lines = Number(option(args, '--lines') ?? 0) || 0
-      const read = await call('terminal.read', { terminal: target, lines })
+      // The screen only: history of a full-screen program (Claude's TUI) is
+      // read by scrolling it, which a person working in it would see.
+      const read = await call('terminal.read', { terminal: target })
       return text ? String(read?.text ?? '') : read
     }
     case 'agent explain': {
@@ -272,7 +268,9 @@ export async function herdrCommand(args, { text = false, timeoutMs } = {}) {
     case 'agent prompt': {
       // terminal.send presses Enter itself, after a person's unsent draft, and
       // refuses a blocked program (it would answer its dialog).
-      const sent = await call('terminal.send', { terminal: target, text: args[3] }, { timeoutMs: Math.max(timeoutMs ?? 0, 75000) })
+      // A send held by a person's draft outlasts the caller's timeout: it ends
+      // as a timeout, which the caller takes as delivery_unknown, as with herdr.
+      const sent = await call('terminal.send', { terminal: target, text: args[3] }, { timeoutMs: timeoutMs ?? 20000 })
       return { ...sent, type: 'agent_prompt' }
     }
     case 'agent send-keys':
