@@ -1003,16 +1003,30 @@ function withWorkerText(job, text) {
  * does one while a newer delivery still waits to be sent (pending) or none
  * reached the worker at all.
  *
+ * A turn that ends with an answer while the worker's own background work is
+ * still in flight (`background`: what the engine's Stop listed, background
+ * commands, monitors, subagents, crons) has paused, not finished: the job
+ * stays open, its words are kept, and the sender is told once per delivery
+ * (`waiting_background`, with the list), so it can judge a pause from a
+ * finish that leaves a server running.
+ *
+ * With no open job, a turn that background work started (`origins`, the
+ * prompt origins it took: `task-notification` or `scheduled-trigger`, and no
+ * `composer`) after the pane's latest job completed is that job's later
+ * answer: the job completes again with it (`late`), so every way the sender
+ * hears of a completion tells it. A turn the person typed closes that job to
+ * later answers.
+ *
  * On a cross-session job the event is marked relay and returned as `notice`:
  * the worker's mod sends it to the sender and reports (relayDone).
  */
-export async function turnEnd(ctx, { started_at: startedAt, prompt_at: promptAt, reason, aborted, answer } = {}) {
+export async function turnEnd(ctx, { started_at: startedAt, prompt_at: promptAt, reason, aborted, answer, background, origins } = {}) {
   requireFrom(ctx)
   const open = allJobs()
     .filter(({ job }) => job.to === ctx.from && OPEN_JOB.has(job.status))
     .sort((a, b) => String(b.job.delivered_at ?? '').localeCompare(String(a.job.delivered_at ?? '')))[0]
   if (!open) {
-    return { job: null }
+    return lateAnswer(ctx, { startedAt, reason, aborted, answer, origins })
   }
   const { store } = open
   let job = open.job
@@ -1027,6 +1041,17 @@ export async function turnEnd(ctx, { started_at: startedAt, prompt_at: promptAt,
   const text = typeof answer === 'string' ? answer : ''
   if (reason === 'answer' && aborted !== true && text.trim() !== '') {
     job = withWorkerText(job, text)
+    const pending = backgroundList(background)
+    if (pending.length > 0) {
+      if (job.waiting_at && job.waiting_at >= job.delivered_at) {
+        store.putJob(job)
+        return { job, waiting: true }
+      }
+      job = withEvent({ ...job, waiting_at: now() }, 'waiting_background', { message_seq: job.seq, background: pending, ...relayMark(job) })
+      store.putJob(job)
+      writeWorkerOutput(job.worker)
+      return { job, waiting: true, notice: noticeOf(job, job.seq) }
+    }
     job = await finishJob(store, { ...job, completed_via: 'answer', answer_seq: job.seq }, relayMark(job))
     const event = job.events.findLast(one => one.type === 'completed')
     return { job, completed: true, notice: event ? noticeOf(job, event.seq) : undefined }
@@ -1037,6 +1062,58 @@ export async function turnEnd(ctx, { started_at: startedAt, prompt_at: promptAt,
     return { job, reminded: true, notice: noticeOf(job, job.seq) }
   }
   return { job }
+}
+
+/** Prompt origins of a turn that background work started, not a person or another session. */
+const LATE_ORIGINS = new Set(['task-notification', 'scheduled-trigger'])
+
+/** What the worker's Stop listed as still in flight, as short lines (at most 10). */
+function backgroundList(background) {
+  return Array.isArray(background)
+    ? background.filter(one => typeof one === 'string' && one.trim() !== '').map(one => one.trim().slice(0, 300)).slice(0, 10)
+    : []
+}
+
+/** When a job last changed state: its completion, else its delivery, else its queueing. */
+function lastStateAt(job) {
+  return String(job.completed_at ?? job.delivered_at ?? job.queued_at ?? job.created_at ?? '')
+}
+
+/**
+ * A turn with no open job: the later answer of the pane's latest job when
+ * background work started the turn after that job completed (see turnEnd);
+ * a turn the person typed closes that job to later answers. Else nothing.
+ */
+async function lateAnswer(ctx, { startedAt, reason, aborted, answer, origins }) {
+  const kinds = Array.isArray(origins) ? origins.map(String) : []
+  if (kinds.length === 0) {
+    return { job: null }
+  }
+  const latest = allJobs()
+    .filter(({ job }) => job.to === ctx.from)
+    .sort((a, b) => lastStateAt(b.job).localeCompare(lastStateAt(a.job)))[0]
+  if (!latest || latest.job.status !== 'completed' || latest.job.late_closed_at) {
+    return { job: null }
+  }
+  const { store } = latest
+  let job = latest.job
+  const began = typeof startedAt === 'number' ? new Date(startedAt).toISOString() : null
+  if (began === null || !job.completed_at || began < job.completed_at) {
+    return { job: null }
+  }
+  if (kinds.includes('composer')) {
+    store.putJob({ ...job, late_closed_at: now() })
+    return { job: null }
+  }
+  const text = typeof answer === 'string' ? answer : ''
+  if (!kinds.some(kind => LATE_ORIGINS.has(kind)) || reason !== 'answer' || aborted === true || text.trim() === '') {
+    return { job: null }
+  }
+  job = withWorkerText({ ...job, status: 'sent', woken: null, late_answers: (job.late_answers ?? 0) + 1 }, text)
+  store.putJob(job)
+  job = await finishJob(store, { ...job, completed_via: 'answer', answer_seq: job.seq }, { late: true, ...relayMark(job) })
+  const event = job.events.findLast(one => one.type === 'completed')
+  return { job, completed: true, late: true, notice: event ? noticeOf(job, event.seq) : undefined }
 }
 
 /** Marks a job completed (any route) and runs what follows once; `mark` joins its completed event. */

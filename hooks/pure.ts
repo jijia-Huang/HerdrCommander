@@ -312,8 +312,15 @@ export function eventText(job: JobRow, event: JobEvent, workers: readonly Worker
   if (event.type === 'message') {
     return `${label} sent you a message (job ${job.jobId}):\n${messageText(job, event.message_seq, output)}`
   }
+  if (event.type === 'completed' && event.via === 'answer' && event.late) {
+    return `${label} finished job ${job.jobId} after all: its own background work woke it after the reply you had, and this reply replaces that one. Its final reply:\n${messageText(job, event.message_seq, output)}\n\n${more}`
+  }
   if (event.type === 'completed' && event.via === 'answer') {
     return `${label} finished job ${job.jobId}. Its final reply:\n${messageText(job, event.message_seq, output)}\n\n${more}`
+  }
+  if (event.type === 'waiting_background') {
+    const list = (event.background ?? []).map(one => `- ${one}`).join('\n')
+    return `${label} paused on job ${job.jobId}: its turn ended while its own background work was still running:\n${list}\nThe job stays open: you are told again when it finishes. If that work is meant to keep running (a server it left up), this reply may be its result. Its reply so far:\n${messageText(job, event.message_seq, output)}\n\n${more}`
   }
   if (event.type === 'completed' && event.via === 'message') {
     return `${label} finished job ${job.jobId}: it sent you its message and stopped.${file} ${more}`
@@ -659,4 +666,60 @@ export type RouteReply = {
   ahead?: number
   job?: { job_id: string; status: string; worker: string | null; to: string }
   notice?: RelayNotice
+}
+
+// Claude's own background work: a turn that ends while it is in flight has paused --------
+
+/** Background work this session started and has not heard the end of. */
+export type InFlight = { id: string; label: string; at: number; until: number }
+
+/** How long background work with no deadline of its own counts as in flight (a lost notification ages out). */
+export const IN_FLIGHT_MS = 6 * 3600 * 1000
+/** The id under which a pending ScheduleWakeup is kept (one at a time, as the tool keeps it). */
+export const WAKEUP_ID = 'schedule-wakeup'
+
+function short(value: unknown): string {
+  return (typeof value === 'string' ? value : '').replace(/\s+/g, ' ').trim().slice(0, 120)
+}
+
+/**
+ * The background work a native tool call started, from its result: a
+ * background Bash or PowerShell command, a Monitor, a background Agent, a
+ * ScheduleWakeup; else null.
+ */
+export function backgroundStarted(tool: string, input: Record<string, unknown>, result: unknown, now: number): InFlight | null {
+  const r = (result !== null && typeof result === 'object' ? result : {}) as Record<string, unknown>
+  if ((tool === 'Bash' || tool === 'PowerShell') && typeof r.backgroundTaskId === 'string' && r.backgroundTaskId !== '') {
+    return { id: r.backgroundTaskId, label: `${tool}: ${short(input.description) || short(input.command)}`, at: now, until: now + IN_FLIGHT_MS }
+  }
+  if (tool === 'Monitor' && typeof r.taskId === 'string' && r.taskId !== '') {
+    const deadline = typeof r.timeoutMs === 'number' && r.timeoutMs > 0 && r.persistent !== true ? r.timeoutMs + 60000 : IN_FLIGHT_MS
+    return { id: r.taskId, label: `Monitor: ${short(input.description)}`, at: now, until: now + deadline }
+  }
+  if (tool === 'Agent' && r.status === 'async_launched' && typeof r.agentId === 'string' && r.agentId !== '') {
+    return { id: r.agentId, label: `Agent: ${short(input.description)}`, at: now, until: now + IN_FLIGHT_MS }
+  }
+  if (tool === 'ScheduleWakeup' && typeof r.scheduledFor === 'number' && r.stopped !== true) {
+    return { id: WAKEUP_ID, label: `ScheduleWakeup at ${new Date(r.scheduledFor).toISOString()}`, at: now, until: r.scheduledFor + 5 * 60000 }
+  }
+  return null
+}
+
+/** The ids of background work a task notification's text reports ended (any `<status>` but running). */
+export function backgroundEnded(text: string): string[] {
+  const ended: string[] = []
+  for (const match of text.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
+    const body = match[1] ?? ''
+    const id = /<task-id>([^<]+)<\/task-id>/.exec(body)?.[1]?.trim()
+    const status = /<status>([^<]+)<\/status>/.exec(body)?.[1]?.trim()
+    if (id && status && status !== 'running') {
+      ended.push(id)
+    }
+  }
+  return ended
+}
+
+/** What is still in flight at `now`, oldest first (what has aged out is left out). */
+export function inFlightAt(items: Iterable<InFlight>, now: number): InFlight[] {
+  return [...items].filter(one => one.until > now).sort((a, b) => a.at - b.at)
 }

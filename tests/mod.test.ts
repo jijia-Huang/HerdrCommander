@@ -479,7 +479,7 @@ describe('Read, background commands and turns', () => {
     await clock.advance(10)
     const ended = world.bridge.find(call => call.command === 'turn-end')
     expect(ended?.args).toMatchObject({ reason: 'answer', aborted: false, answer: long })
-    expect(ended?.stdin).toEqual(['answer'])
+    expect(ended?.stdin).toEqual(['answer', 'background'])
     expect(ended?.argv.join(' ').length).toBeLessThan(2000)
     await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1b', reason: 'aborted' } as never)
     await clock.advance(10)
@@ -488,6 +488,53 @@ describe('Read, background commands and turns', () => {
     await $.turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, turnId: 't2', agentId: 'sub', reason: 'answer' } as never)
     await clock.advance(10)
     expect(world.bridge.filter(call => call.command === 'turn-end').length).toBe(before)
+  })
+
+  test('a turn that ends with its own background work in flight sends that work and stays working; the notification that ends it clears it and names the next turn\'s origin', async ($, on) => {
+    const world = worldOf(on, { ...HERDR_ENV, HERDR_COMMANDER_ROLE: 'worker' })
+    const clock = mock.clock(on)
+    on('prompt.submit', () => ({ text: '' }) as never)
+    on('turn.complete', () => ({ text: '' }))
+    on('tool.check', () => ({ decision: 'allow' as const }))
+    on('tool.call', (_, e) => (e.tool === 'Bash'
+      ? { result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bzk7z1yrx' } }
+      : e.tool === 'Monitor' ? { result: { taskId: 'mon1', timeoutMs: 60000 } } : NATIVE) as never)
+    await $.session.start(SESSION)
+    const lastEnd = () => world.bridge.filter(call => call.command === 'turn-end').at(-1)
+    const lastState = () => world.bridge.filter(call => call.command === 'report').at(-1)?.args
+    await $.prompt.submit({ text: 'record it', origin: { kind: 'peer' } } as never)
+    await $.tool.call({ tool: 'Bash', command: 'sleep 25', description: 'record 25s', run_in_background: true } as never)
+    await $.tool.call({ tool: 'Monitor', description: 'watch the log', timeout_ms: 60000, command: 'tail -f a.log' } as never)
+    await $.turn.complete({ answer: 'WAITING', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+    await clock.advance(10)
+    expect(lastEnd()?.args).toMatchObject({ answer: 'WAITING', background: ['Bash: record 25s', 'Monitor: watch the log'], origins: ['peer'] })
+    expect(lastEnd()?.stdin).toEqual(['answer', 'background'])
+    expect(lastState()).toMatchObject({ state: 'working' })
+    // The Bash notification ends it; the monitor is still in flight.
+    await $.prompt.submit({ text: '<task-notification>\n<task-id>bzk7z1yrx</task-id>\n<status>completed</status>\n</task-notification>', origin: { kind: 'task-notification' } } as never)
+    await $.turn.complete({ answer: 'cut the clip; still watching', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
+    await clock.advance(10)
+    expect(lastEnd()?.args).toMatchObject({ background: ['Monitor: watch the log'], origins: ['task-notification'] })
+    // Native TaskStop ends the monitor: nothing in flight, the pane is idle.
+    await $.prompt.submit({ text: 'stop watching', origin: { kind: 'composer' } } as never)
+    await $.tool.call({ tool: 'TaskStop', task_id: 'mon1' } as never)
+    await $.turn.complete({ answer: 'FINISHED', durationMs: 1, isAborted: false, turnId: 't3', reason: 'answer' } as never)
+    await clock.advance(10)
+    expect(lastEnd()?.args).toMatchObject({ background: [], origins: ['composer'] })
+    expect(lastState()).toMatchObject({ state: 'idle' })
+  })
+
+  test('a herdr worker started through Agent is not Claude\'s own background work', async ($, on) => {
+    const world = worldOf(on, HERDR_ENV)
+    const clock = mock.clock(on)
+    world.replies['worker-new'] = NEW_WORKER
+    on('turn.complete', () => ({ text: '' }))
+    on('tool.call', () => NATIVE as never)
+    await $.session.start(SESSION)
+    await $.tool.call(CALLS.agent as never)
+    await $.turn.complete({ answer: 'started a worker', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+    await clock.advance(10)
+    expect(world.bridge.filter(call => call.command === 'turn-end').at(-1)?.args).toMatchObject({ background: [] })
   })
 })
 

@@ -27,14 +27,18 @@ import {
   SPAWN_ROLES,
   SPAWN_TOOL,
   WRITE_TOOLS,
+  WAKEUP_ID,
   agentLine,
   awaitingRelay,
+  backgroundEnded,
+  backgroundStarted,
   bridgeArgv,
   envText,
   errorText,
   eventText,
   herdrKind,
   herdrListing,
+  inFlightAt,
   isMemoryPath,
   isRuntimePath,
   memoryBesideClaudeMd,
@@ -52,7 +56,7 @@ import {
   toWorkers,
   transitions,
 } from './pure'
-import type { Delivery, LaunchType, Launcher, Options, RawAgent, RawJob, RawWorker, RelayNotice, RouteReply, Snapshot } from './pure'
+import type { Delivery, InFlight, LaunchType, Launcher, Options, RawAgent, RawJob, RawWorker, RelayNotice, RouteReply, Snapshot } from './pure'
 
 // State ($.state). Atoms are declared here: the engine reads them per file.
 
@@ -107,6 +111,15 @@ let awaitingPermission = false
 let turnStartedAt: number | null = null
 /** The last prompt this pane took (ms), one delivered into a running turn included. */
 let lastPromptAt: number | null = null
+/** Where the prompts the running turn took came from (prompt.submit's origin kinds), for the bridge's later-answer check. */
+let turnOrigins: string[] = []
+/**
+ * Claude's own background work this session started (main loop) and has not
+ * heard the end of, by task id. A turn that ends while some is in flight has
+ * paused, not finished. (The engine's Stop input lists it, but classic.Stop
+ * does not reach this mod: measured 2026-12-10.)
+ */
+const inFlight = new Map<string, InFlight>()
 /** The role whose herdr text this session's model has been given (prompt context; see prompt.submit). */
 let briefedRole: Role | null = null
 /** This process's herdr pane from its environment, null outside herdr; undefined until read. */
@@ -410,6 +423,31 @@ async function relay($: EngineInterface, notice: RelayNotice | undefined): Promi
   const reason = sent.isDelivered ? '' : sent.reason || 'not delivered'
   await bridge($, 'relay-done', { job_id: notice.job.job_id, event_seq: notice.event_seq, delivered: sent.isDelivered, reason }, false, 15000).catch(() => null)
   return sent.isDelivered
+}
+
+/**
+ * Keeps Claude's own background work (main loop) from a tool call's result:
+ * what it started, and what a native TaskStop or a ScheduleWakeup stop ended.
+ * A herdr worker started through Agent is herdr's, not Claude's background.
+ */
+async function noteBackground($: EngineInterface, tool: string, input: Record<string, unknown>, result: unknown): Promise<void> {
+  if (tool === 'TaskStop') {
+    const id = typeof input.task_id === 'string' ? input.task_id : typeof input.shell_id === 'string' ? input.shell_id : ''
+    inFlight.delete(id)
+    return
+  }
+  if (tool === 'ScheduleWakeup' && (result as { stopped?: unknown } | undefined)?.stopped === true) {
+    inFlight.delete(WAKEUP_ID)
+    return
+  }
+  const type = typeof input.subagent_type === 'string' ? input.subagent_type : undefined
+  if (tool === 'Agent' && (launchTypeOf.has(type ?? '') || herdrKind(type) !== null)) {
+    return
+  }
+  const started = backgroundStarted(tool, input, result, await $.clock.now())
+  if (started) {
+    inFlight.set(started.id, started)
+  }
 }
 
 /** Polls while there is something to watch: the commander role, or work this pane sent out. */
@@ -853,8 +891,20 @@ export const register: Register = (on, rawOptions) => {
     // turn has taken it (the bridge's check that a turn covered a job).
     lastPromptAt = await $.clock.now()
     turnRunning = true
+    const origin = e.origin?.kind ?? 'unclassified'
     if (e.turnId === undefined) {
       turnStartedAt = lastPromptAt
+      turnOrigins = [origin]
+    } else {
+      turnOrigins.push(origin)
+    }
+    // Background work that has ended: its notification (or the wakeup it scheduled) is this prompt.
+    if (origin === 'task-notification') {
+      for (const id of backgroundEnded(String(e.text ?? ''))) {
+        inFlight.delete(id)
+      }
+    } else if (origin === 'scheduled-trigger') {
+      inFlight.delete(WAKEUP_ID)
     }
     if (options.lifecycleReport) {
       want($, 'working')
@@ -886,25 +936,31 @@ export const register: Register = (on, rawOptions) => {
     const g = await gateOf($)
     if (g.inHerdr && !e.agentId) {
       turnRunning = false
+      const origins = turnOrigins
+      turnOrigins = []
+      // Claude's own background work still in flight: this turn has paused, not finished.
+      const background = inFlightAt(inFlight.values(), await $.clock.now()).map(one => one.label)
       if (heldNotices.length > 0) {
         // The turn ended with no tool result to carry them: a prompt, as when idle.
         void $.prompt.submit({ text: noticeText(heldNotices.splice(0)) })
       }
       if (options.lifecycleReport) {
-        want($, 'idle')
+        want($, background.length > 0 ? 'working' : 'idle')
       }
       if (options.takeover) {
         // The final answer is the result of this pane's open job (the bridge
-        // decides). It goes on stdin: it can be longer than a command line.
+        // decides). It goes on stdin: it can be longer than a command line, as
+        // can what is still in flight.
         const args = {
           ...(turnStartedAt === null ? {} : { started_at: turnStartedAt }),
           ...(lastPromptAt === null ? {} : { prompt_at: lastPromptAt }),
           reason: e.reason,
           aborted: e.isAborted,
+          origins,
         }
         const answer = e.answer
         later($, async () => {
-          const out = await bridge<{ notice?: RelayNotice }>($, 'turn-end', args, false, 30000, { answer })
+          const out = await bridge<{ notice?: RelayNotice }>($, 'turn-end', args, false, 30000, { answer, background })
           // A Claude sender gets the result (or "stopped") as a cross-session message.
           await relay($, out.notice)
         })
@@ -955,6 +1011,9 @@ export const register: Register = (on, rawOptions) => {
     }
     if (ran.deny !== undefined) {
       return ran
+    }
+    if (!e.agentId && ran.isError !== true) {
+      await noteBackground($, tool, e as unknown as Record<string, unknown>, ran.result)
     }
     if (tool === 'PushNotification' && options.pushNotificationMirror) {
       const message = String((e as unknown as { message?: string }).message ?? '')
