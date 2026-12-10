@@ -32,6 +32,7 @@ import {
   awaitingRelay,
   backgroundEnded,
   backgroundStarted,
+  handedBack,
   bridgeArgv,
   envText,
   errorText,
@@ -891,7 +892,14 @@ export const register: Register = (on, rawOptions) => {
     // turn has taken it (the bridge's check that a turn covered a job).
     lastPromptAt = await $.clock.now()
     turnRunning = true
-    const origin = e.origin?.kind ?? 'unclassified'
+    const text = String(e.text ?? '')
+    // A background subagent's hand-back comes as a peer message: it ends that
+    // work, and the turn it starts is one background work started.
+    const back = e.origin?.kind === 'peer' ? handedBack(text) : null
+    if (back !== null) {
+      inFlight.delete(back)
+    }
+    const origin = back !== null ? 'subagent-handback' : e.origin?.kind ?? 'unclassified'
     if (e.turnId === undefined) {
       turnStartedAt = lastPromptAt
       turnOrigins = [origin]
@@ -900,7 +908,7 @@ export const register: Register = (on, rawOptions) => {
     }
     // Background work that has ended: its notification (or the wakeup it scheduled) is this prompt.
     if (origin === 'task-notification') {
-      for (const id of backgroundEnded(String(e.text ?? ''))) {
+      for (const id of backgroundEnded(text)) {
         inFlight.delete(id)
       }
     } else if (origin === 'scheduled-trigger') {
@@ -933,6 +941,10 @@ export const register: Register = (on, rawOptions) => {
 
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
+    if (e.agentId) {
+      // A background subagent's run ended (its hand-back follows as a peer message).
+      inFlight.delete(e.agentId)
+    }
     const g = await gateOf($)
     if (g.inHerdr && !e.agentId) {
       turnRunning = false

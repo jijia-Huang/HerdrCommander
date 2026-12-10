@@ -442,7 +442,7 @@ test('a turn with no open job (it completed, or the person typed in the worker p
   assert.deepEqual(after.messages, before.messages)
 })
 
-test('a turn that ends with its own background work in flight has paused: the job stays open, the sender is told once, and the next turn without any completes it', async () => {
+test('a turn that ends with its own background work in flight has paused: the job stays open, the sender is told each time, and the next turn without any completes it', async () => {
   claudeWorker()
   const { job } = await ops.message(me, { to: 'wA:p2', text: 'record it and cut the clip' })
   const paused = await ops.turnEnd(worker, answered('Recording runs in the background; I will cut it when it ends.', { background: ['Bash: ffmpeg record 30s'] }))
@@ -453,19 +453,34 @@ test('a turn that ends with its own background work in flight has paused: the jo
   const event = paused.job.events[0]
   assert.deepEqual(event.background, ['Bash: ffmpeg record 30s'])
   assert.equal(paused.job.messages.find(one => one.seq === event.message_seq).text, 'Recording runs in the background; I will cut it when it ends.')
-  // Paused again on the same delivery: kept, not told twice.
+  // Paused again: told again, with what is in flight now.
   const again = await ops.turnEnd(worker, answered('Still waiting on the monitor.', { background: ['Monitor: watch log'] }))
-  assert.deepEqual([again.waiting, again.notice], [true, undefined])
-  assert.deepEqual(types(new Store('wA').getJob(job.job_id)), ['waiting_background'])
+  assert.equal(again.waiting, true)
+  assert.deepEqual(types(again.job), ['waiting_background', 'waiting_background'])
+  assert.deepEqual(again.job.events[1].background, ['Monitor: watch log'])
   // The background work woke it and nothing is in flight now: the job completes with this answer.
   const done = await ops.turnEnd(worker, answered('Clip cut: D:\\clips\\a.mp4', { background: [] }))
   assert.equal(done.completed, true)
   assert.equal(done.job.status, 'completed')
-  assert.deepEqual(types(done.job), ['waiting_background', 'completed'])
+  assert.deepEqual(types(done.job), ['waiting_background', 'waiting_background', 'completed'])
   assert.equal(done.job.summary, 'Clip cut: D:\\clips\\a.mp4')
   const result = readFileSync(job.result_path, 'utf8')
   assert.match(result, /Recording runs in the background/)
   assert.match(result, /Clip cut: D:\\clips\\a\.mp4\n$/)
+})
+
+test('the #96 shape: the real report comes while a server it left up still runs; the sender gets it, with that server listed', async () => {
+  claudeWorker()
+  const { job } = await ops.message(me, { to: 'wA:p2', text: 'fix #96 and check it on the device' })
+  const wait = await ops.turnEnd(worker, answered("I'll wait for the connect notification from the monitor.", { background: ['Bash: start the IRPC broker', 'Monitor: broker connect'] }))
+  assert.equal(wait.waiting, true)
+  const report = await ops.turnEnd(worker, answered('#96 fixed: d8382bf pushed; the broker is still up on 8766.', { background: ['Bash: start the IRPC broker'], prompt_at: Date.now() + 5 }))
+  assert.equal(report.waiting, true)
+  const told = report.job.events.at(-1)
+  assert.equal(told.type, 'waiting_background')
+  assert.deepEqual(told.background, ['Bash: start the IRPC broker'])
+  assert.equal(report.job.messages.find(one => one.seq === told.message_seq).text, '#96 fixed: d8382bf pushed; the broker is still up on 8766.')
+  assert.equal(new Store('wA').getJob(job.job_id).status, 'sent')
 })
 
 test('an answer its background work wakes the worker to give after the job completed completes the job again, late, and the sender is woken again', async () => {
@@ -499,6 +514,13 @@ test('no later answer from a turn the person typed, one with no origins, or one 
   assert.deepEqual(types(closed), ['completed'])
   assert.deepEqual(await ops.turnEnd(worker, answered('a later notice', { started_at: after(), origins: ['task-notification'] })), { job: null })
   assert.deepEqual(types(new Store('wA').getJob(job.job_id)), ['completed'])
+  // The sender gives the same job more work: reopened, it takes later answers again.
+  await ops.message(me, { to: 'wA:p2', text: 'one more thing' })
+  assert.equal(new Store('wA').getJob(job.job_id).late_closed_at, null)
+  await ops.turnEnd(worker, answered('done too', { started_at: after(), prompt_at: after() }))
+  const late = await ops.turnEnd(worker, answered('and the background check passed', { started_at: after() + 20, origins: ['subagent-handback'] }))
+  assert.equal(late.late, true)
+  assert.equal(late.job.job_id, job.job_id)
 })
 
 test('a SendMessage along the way reaches the sender at once; the end of the turn completes the job with the answer', async () => {

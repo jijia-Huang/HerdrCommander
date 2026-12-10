@@ -719,6 +719,16 @@ export function backgroundEnded(text: string): string[] {
   return ended
 }
 
+/**
+ * The agent id of a background subagent's hand-back, which arrives as a peer
+ * message (`<agent-message from="<agentId>">` then `[Subagent hand-back]`),
+ * not as a task notification (measured 2026-12-10); else null.
+ */
+export function handedBack(text: string): string | null {
+  const match = /<agent-message from="([^"]+)">\s*\[Subagent hand-back\]/.exec(text)
+  return match?.[1] ?? null
+}
+
 /** What is still in flight at `now`, oldest first (what has aged out is left out). */
 export function inFlightAt(items: Iterable<InFlight>, now: number): InFlight[] {
   return [...items].filter(one => one.until > now).sort((a, b) => a.at - b.at)

@@ -829,7 +829,7 @@ async function pump(target) {
 function keepResult(store, job) {
   const round = (job.reopened ?? 0) + 1
   const own = store.resultPath(job.job_id)
-  let next = { ...job, status: 'queued', queued_at: now(), result_path: own, reminded_at: null, woken: null, reopened: round }
+  let next = { ...job, status: 'queued', queued_at: now(), result_path: own, reminded_at: null, woken: null, late_closed_at: null, reopened: round }
   if (!viaMessages(job) && job.result_path && existsSync(job.result_path)) {
     const text = readFileSync(job.result_path, 'utf8').replace(/^\uFEFF?job_id:[^\n]*\n+/, '').trim()
     if (text !== '') {
@@ -1005,13 +1005,15 @@ function withWorkerText(job, text) {
  *
  * A turn that ends with an answer while the worker's own background work is
  * still in flight (`background`: what the engine's Stop listed, background
- * commands, monitors, subagents, crons) has paused, not finished: the job
- * stays open, its words are kept, and the sender is told once per delivery
- * (`waiting_background`, with the list), so it can judge a pause from a
- * finish that leaves a server running.
+ * commands, monitors, subagents, wakeups) has paused, not finished: the job
+ * stays open, and each such answer reaches the sender (`waiting_background`,
+ * with what is in flight then), so it can judge a pause from a finish that
+ * leaves a server running.
  *
  * With no open job, a turn that background work started (`origins`, the
- * prompt origins it took: `task-notification` or `scheduled-trigger`, and no
+ * prompt origins it took: `task-notification`, `scheduled-trigger` or
+ * `subagent-handback` (the worker's mod names a background subagent's
+ * hand-back so), and no
  * `composer`) after the pane's latest job completed is that job's later
  * answer: the job completes again with it (`late`), so every way the sender
  * hears of a completion tells it. A turn the person typed closes that job to
@@ -1043,10 +1045,8 @@ export async function turnEnd(ctx, { started_at: startedAt, prompt_at: promptAt,
     job = withWorkerText(job, text)
     const pending = backgroundList(background)
     if (pending.length > 0) {
-      if (job.waiting_at && job.waiting_at >= job.delivered_at) {
-        store.putJob(job)
-        return { job, waiting: true }
-      }
+      // Every answer of a paused turn reaches the sender, with what is in flight
+      // now: the real report can come while something it left running still is.
       job = withEvent({ ...job, waiting_at: now() }, 'waiting_background', { message_seq: job.seq, background: pending, ...relayMark(job) })
       store.putJob(job)
       writeWorkerOutput(job.worker)
@@ -1065,7 +1065,7 @@ export async function turnEnd(ctx, { started_at: startedAt, prompt_at: promptAt,
 }
 
 /** Prompt origins of a turn that background work started, not a person or another session. */
-const LATE_ORIGINS = new Set(['task-notification', 'scheduled-trigger'])
+const LATE_ORIGINS = new Set(['task-notification', 'scheduled-trigger', 'subagent-handback'])
 
 /** What the worker's Stop listed as still in flight, as short lines (at most 10). */
 function backgroundList(background) {

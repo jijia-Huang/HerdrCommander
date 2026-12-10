@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { awaitingRelay, base64, herdrListing, isMemoryPath, isRuntimePath, memoryBesideClaudeMd, notices, readOptions, toRows, transitions } from '../hooks/pure'
+import { awaitingRelay, base64, eventText, herdrListing, isMemoryPath, isRuntimePath, memoryBesideClaudeMd, notices, readOptions, toRows, transitions } from '../hooks/pure'
 import type { RawAgent } from '../hooks/pure'
 import type { JobRow, WorkerRow } from '../types'
 import { AGENTS, HERDR_ENV, PANE, SESSION, command, conversations, fromBase64, textOf, worldOf } from './world'
@@ -524,6 +524,45 @@ describe('Read, background commands and turns', () => {
     expect(lastState()).toMatchObject({ state: 'idle' })
   })
 
+  test('a background subagent is in flight until its run ends or its hand-back comes; the hand-back turn is named so', async ($, on) => {
+    const world = worldOf(on, { ...HERDR_ENV, HERDR_COMMANDER_ROLE: 'worker' })
+    const clock = mock.clock(on)
+    on('prompt.submit', () => ({ text: '' }) as never)
+    on('turn.complete', () => ({ text: '' }))
+    on('tool.check', () => ({ decision: 'allow' as const }))
+    on('tool.call', (_, e) => (e.tool === 'Agent' ? { result: { isAsync: true, status: 'async_launched', agentId: 'a906', description: 'Reply with HI', prompt: 'HI', outputFile: 'x' } } : NATIVE) as never)
+    await $.session.start(SESSION)
+    const lastEnd = () => world.bridge.filter(call => call.command === 'turn-end').at(-1)
+    await $.prompt.submit({ text: 'go', origin: { kind: 'peer' } } as never)
+    await $.tool.call({ tool: 'Agent', description: 'Reply with HI', prompt: 'HI', subagent_type: 'general-purpose', run_in_background: true } as never)
+    await $.turn.complete({ answer: 'STEP4', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+    await clock.advance(10)
+    expect(lastEnd()?.args).toMatchObject({ background: ['Agent: Reply with HI'] })
+    // Its run ends: no longer in flight; its hand-back starts the next turn.
+    await $.turn.complete({ answer: 'HI', durationMs: 1, isAborted: false, turnId: 'ts', agentId: 'a906', reason: 'answer' } as never)
+    await $.prompt.submit({ text: '<agent-message from="a906">\n[Subagent hand-back] The text below is the final report', origin: { kind: 'peer' } } as never)
+    await $.turn.complete({ answer: 'AGENT DONE', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
+    await clock.advance(10)
+    expect(lastEnd()?.args).toMatchObject({ background: [], origins: ['subagent-handback'] })
+  })
+
+  test('a hand-back alone ends a background subagent too', async ($, on) => {
+    const world = worldOf(on, { ...HERDR_ENV, HERDR_COMMANDER_ROLE: 'worker' })
+    const clock = mock.clock(on)
+    on('prompt.submit', () => ({ text: '' }) as never)
+    on('turn.complete', () => ({ text: '' }))
+    on('tool.check', () => ({ decision: 'allow' as const }))
+    on('tool.call', (_, e) => (e.tool === 'Agent' ? { result: { isAsync: true, status: 'async_launched', agentId: 'a907', description: 'check', prompt: 'x', outputFile: 'x' } } : NATIVE) as never)
+    await $.session.start(SESSION)
+    await $.prompt.submit({ text: 'go', origin: { kind: 'peer' } } as never)
+    await $.tool.call({ tool: 'Agent', description: 'check', prompt: 'x', subagent_type: 'general-purpose', run_in_background: true } as never)
+    await $.turn.complete({ answer: 'waiting', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+    await $.prompt.submit({ text: '<agent-message from="a907">\n[Subagent hand-back] report', origin: { kind: 'peer' } } as never)
+    await $.turn.complete({ answer: 'done', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
+    await clock.advance(10)
+    expect(world.bridge.filter(call => call.command === 'turn-end').at(-1)?.args).toMatchObject({ background: [], origins: ['subagent-handback'] })
+  })
+
   test('a herdr worker started through Agent is not Claude\'s own background work', async ($, on) => {
     const world = worldOf(on, HERDR_ENV)
     const clock = mock.clock(on)
@@ -961,6 +1000,24 @@ describe('pure helpers', () => {
     expect(first.lines[1]).toBe('herdr worker herdr-agent-wA-abc123 "impl" (pane wA:p9) sent you a message (job job-1):\nHalfway: 2 of 3 done')
     expect(first.lines[2]).toBe('herdr worker herdr-agent-wA-abc123 "impl" (pane wA:p9) finished job job-1. Its final reply:\nResult: all 3 tests pass\n\nSendMessage to herdr-agent-wA-abc123 continues the same job; TaskStop herdr-agent-wA-abc123 closes its pane.')
     expect(notices('wA:p1', [job], [worker], first.keys, 0)).toEqual({ keys: [], lines: [] })
+  })
+
+  test('a pause on background work names what is still running and keeps its words; a late completion says it replaces the earlier reply', () => {
+    const worker: WorkerRow = { herdrId: 'herdr-agent-wA-abc123', kind: 'claude', name: null, agentName: null, paneId: 'wA:p9', status: 'running', cwd: 'D:\\w', outputFile: 'C:/rt/out.md', note: '', jobId: 'job-1', queued: 0 }
+    const job: JobRow = {
+      jobId: 'job-1', from: 'wA:p1', to: 'wA:p9', worker: worker.herdrId, kind: 'task', status: 'completed', summary: 'x', body: 'x', resultPath: 'r.md',
+      messages: [{ seq: 1, from: 'worker', text: 'WAITING FOR SLEEP' }, { seq: 3, from: 'worker', text: 'SLEEP DONE OK' }],
+      events: [],
+    }
+    const paused = eventText(job, { seq: 2, type: 'waiting_background', at: 't', message_seq: 1, background: ['Bash: Wait 30 seconds in background'] }, [worker], 'wA:p1') ?? ''
+    expect(paused).toContain('paused on job job-1')
+    expect(paused).toContain('- Bash: Wait 30 seconds in background')
+    expect(paused).toContain('The job stays open')
+    expect(paused).toContain('WAITING FOR SLEEP')
+    const late = eventText(job, { seq: 4, type: 'completed', at: 't', via: 'answer', late: true, message_seq: 3 }, [worker], 'wA:p1') ?? ''
+    expect(late).toContain('finished job job-1 after all')
+    expect(late).toContain('replaces that one')
+    expect(late).toContain('SLEEP DONE OK')
   })
 
   test('a Codex worker\'s notice names the result file and carries none of its text, its summary included', () => {
