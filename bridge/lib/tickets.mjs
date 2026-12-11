@@ -6,7 +6,7 @@
 //   id: T-12
 //   title: ...
 //   folder: D:\proj
-//   role: skillpool/inanna-slot
+//   role: skillpool/web
 //   status: 進行中
 //   reason:                      (why it is 卡住)
 //   worker: herdr-agent-...      (the worker on it now, or empty)

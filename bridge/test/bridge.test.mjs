@@ -1175,7 +1175,7 @@ test('a new Claude worker gets a new ticket: its first message names it and says
   const t = tickets.get('T-1')
   assert.deepEqual([t.status, t.worker, t.folder, t.role, t.task], ['進行中', herdrId, dir, '', 'build it'])
   const first = new Store('wA').getJob(jobId).outbox.text
-  assert.match(first, /^\[T-1\] This work is ticket T-1\. Keep it current with ticket_update/)
+  assert.match(first, /^\[T-1\] This work is ticket T-1\. Keep it current with the ticket_update tool \(mcp__herdr-commander__ticket_update\)/)
   assert.ok(first.endsWith('\n\nbuild it'))
   assert.ok(first.includes('cli.mjs" ticket-get'))
   const taken = ops.sendTake(me).items[0]

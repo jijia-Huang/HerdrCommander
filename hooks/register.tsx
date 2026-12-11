@@ -824,6 +824,14 @@ export const register: Register = (on, rawOptions) => {
     }
   })
 
+  // A worker has the ticket tools in its tool list, not behind ToolSearch: its
+  // first message tells it to use them, and a reminder will ask for them.
+  on('tool.describe', { tool: /^mcp__herdr-commander__ticket_(get|list|update)$/ }, async ($, e, next) => {
+    const base = await next(e)
+    const g = await read($, stGate)
+    return g.inHerdr && g.role === 'worker' ? { ...base, isDeferred: false } : base
+  })
+
   // Its description lists the launchers (loadLaunchers; asked again after it).
   on('tool.describe', { tool: /^mcp__herdr-commander__herdr_worker_spawn$/ }, async ($, e, next) => {
     const base = await next(e)

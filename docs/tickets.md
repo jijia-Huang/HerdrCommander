@@ -6,7 +6,7 @@
 
 - **跟 session 脫鉤**：session 掉了、context 壓縮、worker 掛了，事情做到哪不能跟著不見。
 - **職位會變強**：職位＝SkillPool 的 profile。做事的經驗要能回流成職位的記憶，這條回流的管道就是「工作單 → 排程整理 → 記憶」。
-- **記憶不再膨脹**：現在 profile 記憶裡大約一半是「某件事的決定、狀態」（例如 inanna-slot 的「企劃回報 #79～#86 處理決定」「12/10 伺服器未開機」），這些屬於工作單，不屬於記憶。
+- **記憶不再膨脹**：現在 profile 記憶裡大約一半是「某件事的決定、狀態」（例如「某批問題回報的處理決定」「某天測試伺服器沒開」），這些屬於工作單，不屬於記憶。
 
 ## 1. 原則
 
@@ -44,9 +44,9 @@
 ```markdown
 ---
 id: T-123
-title: 賽特3 #79～#86 企劃回報          # 取自派工的 description
-folder: D:\TMD\StormOfSeth3             # worker 的工作資料夾
-role: skillpool/inanna-slot             # 用什麼開的 worker；一般 claude-worker 為空
+title: 結帳流程改版                    # 取自派工的 description
+folder: D:\proj\shop                    # worker 的工作資料夾
+role: skillpool/web                     # 用什麼開的 worker；一般 claude-worker 為空
 status: 進行中                          # 工作狀態（第 5 節）
 worker: t2w                             # 目前綁定的 worker，沒有就空
 related: [T-120]
@@ -61,14 +61,14 @@ consolidated: 2026-12-10 23:00          # 排程最後一次整理它的時間
 （worker 寫，每次覆蓋：做完什麼、現在卡在哪、下一步）
 
 ## 決定
-- 2026-12-11 15:10 #79 分裂鎖定一定兩次宣告（使用者定案）
+- 2026-12-11 15:10 結帳按鈕固定在畫面底部（使用者定案）
 
 ## 經驗
-- 2026-12-11 15:30 captureScreen 路徑要 Windows 絕對路徑，MSYS 路徑會卡死 Debug exe
+- 2026-12-11 15:30 e2e 測試前要先跑 migrate，不然測試資料庫是舊的
 
 ## 紀錄
 - 12-11 14:02 派工（job-…）
-- 12-11 15:10 回報：「#79 已修…」（前一兩百字）
+- 12-11 15:10 回報：「按鈕已改…」（前一兩百字）
 - 12-11 15:12 等背景工作：Monitor
 - 12-11 16:40 進度更新
 ```
@@ -136,7 +136,7 @@ consolidated: 2026-12-10 23:00          # 排程最後一次整理它的時間
 | 決定 | 只在單結束（完成／放棄）時處理 |
 | 進度、紀錄 | 只當判斷的參考 |
 
-- **分類**：兩個問題依序問（2026-12-11 用賽特3 的 27 個記憶檔試過，幾乎沒有分不清的）：
+- **分類**：兩個問題依序問（2026-12-11 用一個專案的 27 個記憶檔試過，幾乎沒有分不清的）：
   1. 「這件事做完之後，下次在這裡做別的事還需要知道嗎？」不需要 → 不收，留在單裡。
   2. 「換一個資料夾還成立嗎？」
 
@@ -164,7 +164,7 @@ consolidated: 2026-12-10 23:00          # 排程最後一次整理它的時間
 
 - 名字中立：不帶 Commander 也不帶 SkillPool，profile CLAUDE.md 裡寫這個路徑不會造成耦合。
 - 不放 `%LOCALAPPDATA%`：那裡一般放快取，不會被備份；工作單是要長期累積的歷史。
-- 不放各專案資料夾：`D:\TMD` 這類 repo 跟同事共用，worktree 也會讓單散落各處。
+- 不放各專案資料夾：工作用的 repo 常跟同事共用，worktree 也會讓單散落各處。
 
 ```
 .agent-work\
@@ -173,7 +173,7 @@ consolidated: 2026-12-10 23:00          # 排程最後一次整理它的時間
     T-123.md            ← 工作單本體（人看的）
     T-123.log.jsonl     ← 完整回覆紀錄（系統寫，一行一筆）
   consolidation\
-    2026-12-11-inanna-slot.md   ← 排程整理報告
+    2026-12-11-web.md           ← 排程整理報告
   index.json            ← 所有單的摘要快取（系統維護）
 ```
 
@@ -206,7 +206,7 @@ consolidated: 2026-12-10 23:00          # 排程最後一次整理它的時間
 
 ## 10. 還沒談的
 
-1. **現有記憶的清理**：跨專案的部分已完成（2026-12-11：賽特3 的 runtime 等 12 檔、FG5／三隻小豬的 3 檔搬進 inanna-slot `memory/_global/`，備份在 `~/.claude/skillpool/backups/memory/`）。還剩：賽特3 約 10 個檔裡的過程細節（約 150 行）要不要轉成已結束的歷史單，等工作單系統有了再做；試分類表在 `~/.claude/skillpool/reports/2026-12-11-sos3-memory-trial.md`。
+1. **現有記憶的清理**：跨專案的部分已完成（2026-12-11：放錯在專案記憶裡的工具和平台手法，已搬進職位的 `memory/_global/`）。還剩：一些記憶檔裡的過程細節要不要轉成已結束的歷史單，等工作單系統有了再做。
 2. **Codex worker**：要不要套用同一套；Codex 支援 hooks.json 的 Stop 事件，但要實測。
 3. **實作順序**：Commander、SkillPool、排程各自要改什麼，先做哪個。
 4. **commander 直接改 profile CLAUDE.md 的例外（`memoryBesideClaudeMd`）**：這是目前 Commander 與 SkillPool 唯一的緊耦合點。排程整理由 SkillPool 的 session 寫記憶之後，這個例外是否還需要。
@@ -223,7 +223,7 @@ consolidated: 2026-12-10 23:00          # 排程最後一次整理它的時間
   - **TaskStop**：關掉 worker 時，「待確認」會變成「完成」，並解除綁定。
   - 工作單寫入失敗一律不影響 job 的流程。
 - 新的 bridge 指令：`ticket-get`、`ticket-list`、`ticket-update`。mod 會把它們註冊成 `ticket_*` 工具，內容一律從 stdin 傳，沒有長度限制。
-- `role` 由啟動器名稱和參數值組成（例如 `skillpool/inanna-slot`），程式裡不認得 SkillPool。
+- `role` 由啟動器名稱和參數值組成（例如 `skillpool/web`），程式裡不認得 SkillPool。
 - mod 會擋直接 Write／Edit 工作單資料夾，所有角色都擋，herdr 以外的 session 也擋。
 - 修正：CLI `--args-stdin` 現在會去掉 PowerShell 管線多加的 BOM。
 - 測試：bridge 93 項全過，其中新增 9 項，包括格式能完整保留各種文字、8 個程序同時發號、權限、接續、死掉的 worker。mod 73 項中過 72 項，新增 5 項；唯一失敗的「原生 TaskStop 被權限拒絕」在改動前就會失敗。型別檢查通過。
@@ -235,4 +235,7 @@ consolidated: 2026-12-10 23:00          # 排程最後一次整理它的時間
 3. `.agent-work` 的 `git init` 和提交，跟排程整理一起放到第 3 步做。目前只會建 `.gitignore`。
 4. Stop hook 提醒是第 2 步。
 5. 還沒有實機跑過：目前用的是已安裝的 0.5.1，這一版只在測試裡跑過。
+6. 第 5 節的「活動狀態」（工作中、等背景工作、等指示、沒有 worker）還沒推算，`ticket_get`／`ticket_list` 只顯示工作狀態。
+7. worker 沒經過 TaskStop 就死掉時，單上的 `worker` 欄位會留著舊的 id，要等下一個 worker 接手（派工時會確認 pane 已不在）才會換掉。
+8. 單在「待確認」時又收到新的指示，狀態不會自動改回「進行中」；這時關掉 worker，單會被標成「完成」。要不要在收到新指示時自動改回，待決定。
 

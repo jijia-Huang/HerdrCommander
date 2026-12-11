@@ -1210,6 +1210,24 @@ describe('tickets', () => {
     expect(world.bridge.filter(call => call.command === 'worker-new').at(-1)?.args).toMatchObject({ ticket: 'T-7', task: 'more' })
   })
 
+  test('a worker has the ticket tools in its list, not behind ToolSearch; other panes keep the engine\'s placement', async ($, on) => {
+    worldOf(on, { ...HERDR_ENV, HERDR_COMMANDER_ROLE: 'worker' })
+    mock.clock(on)
+    on('tool.describe', ($, e) => ({ description: e.description, isDeferred: true }))
+    await $.session.start(SESSION)
+    const input = { tool: 'mcp__herdr-commander__ticket_update', description: 'base', provider: { plugin: 'herdr-commander', tier: 'user' } } as never
+    expect((await $.tool.describe(input)).isDeferred).toBe(false)
+  })
+
+  test('a plain pane keeps the ticket tools behind ToolSearch', async ($, on) => {
+    worldOf(on, HERDR_ENV)
+    mock.clock(on)
+    on('tool.describe', ($, e) => ({ description: e.description, isDeferred: true }))
+    await $.session.start(SESSION)
+    const input = { tool: 'mcp__herdr-commander__ticket_list', description: 'base', provider: { plugin: 'herdr-commander', tier: 'user' } } as never
+    expect((await $.tool.describe(input)).isDeferred).toBe(true)
+  })
+
   test('a notice names the worker\'s ticket', () => {
     const worker: WorkerRow = { herdrId: 'herdr-agent-wA-abc123', kind: 'claude', name: 'impl', agentName: null, paneId: 'wA:p9', status: 'running', cwd: 'D:\\w', outputFile: 'C:/rt/out.md', note: '', jobId: 'job-1', queued: 0, ticket: 'T-3' }
     const job: JobRow = { jobId: 'job-1', from: 'wA:p1', to: 'wA:p9', worker: worker.herdrId, kind: 'task', status: 'completed', summary: 'x', body: 'x', resultPath: 'r.md', messages: [{ seq: 1, from: 'worker', text: 'done' }], events: [] }

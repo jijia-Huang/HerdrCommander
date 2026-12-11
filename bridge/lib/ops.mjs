@@ -1610,7 +1610,7 @@ function ticketTag(job, first) {
   if (!first) {
     return `[${id}] `
   }
-  return `[${id}] This work is ticket ${id}. Keep it current with ticket_update: progress (overwritten: what is done, where you are stuck, what is next), decision and lesson (each one appended), status 卡住 with a reason, or 待確認 when you think it is done (with progress). ticket_get shows it; ticket_list finds others (read any, change only your own). Without those tools: node "${CLI_PATH}" ticket-get, ticket-list, ticket-update.\n\n`
+  return `[${id}] This work is ticket ${id}. Keep it current with the ticket_update tool (mcp__herdr-commander__ticket_update): progress (overwritten: what is done, where you are stuck, what is next), decision and lesson (each one appended), status 卡住 with a reason, or 待確認 when you think it is done (with progress). ticket_get shows it; ticket_list finds others (read any, change only your own). Without those tools: node "${CLI_PATH}" ticket-get, ticket-list, ticket-update.\n\n`
 }
 
 /** A system line in the job's ticket (and its full record in the ticket's log). Never fails the job. */

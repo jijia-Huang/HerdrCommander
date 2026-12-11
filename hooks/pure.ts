@@ -593,7 +593,7 @@ export const TICKET_TOOLS = [
       type: 'object',
       properties: {
         folder: { type: 'string', description: 'only tickets in this folder or below it' },
-        role: { type: 'string', description: 'only this role (launcher/params, e.g. skillpool/inanna-slot)' },
+        role: { type: 'string', description: 'only this role (launcher/params, e.g. skillpool/web)' },
         status: { ...TICKET_STATUS, description: 'only this status' },
         query: { type: 'string', description: 'words in the id or title' },
         limit: { type: 'number', description: 'at most this many (default 50)' },
