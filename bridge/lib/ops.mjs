@@ -1624,17 +1624,22 @@ function ticketTag(job, first) {
   if (!id) {
     return ''
   }
-  return first ? `[${id}] ${ticketGuide(job)}\n\n` : `[${id}] `
+  if (first) {
+    return `[${id}] ${ticketGuide(job)}\n\n`
+  }
+  // This very instruction took the ticket back from 待確認: say how it closes again.
+  const last = softly(() => tickets.get(id).log.at(-1)?.text) ?? ''
+  return /；待確認 → 進行中$/.test(last) ? `[${id}] (${id} is 進行中 again: set 待確認 with progress when this is done too) ` : `[${id}] `
 }
 
 /**
- * A new instruction on the job's ticket: noted, and the ticket back to
- * 進行中, whatever it was (a worker given more work is neither done nor stuck).
+ * A new instruction on the job's ticket: noted, and a 待確認 or 卡住 ticket
+ * back to 進行中 (a worker given more work is neither done nor stuck).
  */
 function ticketInstruction(job, text, record = null) {
   const id = ticketOf(job)
   if (id) {
-    softly(() => tickets.note(id, text, record, t => (t.status === '進行中' ? { ticket: t } : { ticket: { ...t, status: '進行中', reason: '' }, suffix: `；${t.status} → 進行中` })))
+    softly(() => tickets.note(id, text, record, t => (t.status === '待確認' || t.status === '卡住' ? { ticket: { ...t, status: '進行中', reason: '' }, suffix: `；${t.status} → 進行中` } : { ticket: t })))
   }
 }
 
@@ -1765,7 +1770,8 @@ export function turnStartedAt(transcriptPath, promptId) {
       starter = at
     }
   }
-  return first ?? (promptId ? null : starter)
+  // No line of that prompt (an engine that names it differently): the last turn-starting line.
+  return first ?? starter
 }
 
 /**

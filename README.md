@@ -122,7 +122,7 @@ Codex 端不變：Codex commander／worker 照舊用 `bridge/mcp.mjs` 的 MCP �
   - worker 可以讀所有單，但只能改自己那張：進度、決定、經驗，狀態只能設成進行中、卡住或待確認。改成卡住或待確認時必須同時寫進度。
   - 單上會顯示目前的活動狀態：工作中、等背景工作、等指示、沒有 worker。
 - **狀態自動調整**：
-  - 收到新指示時，不是「進行中」的單會自動改回「進行中」。
+  - 收到新指示時，「待確認」或「卡住」的單會自動改回「進行中」。
   - worker 被關掉時，「待確認」會改成「完成」。
 - **提醒更新**（Stop hook）：Claude worker 這一輪做了 5 分鐘以上（`AGENT_TICKET_REMIND_MINUTES`），卻沒有寫進度，會被擋一次，請它先更新。
 - **排程整理**：`ticket-consolidate-begin`／`ticket-consolidate-done`。每個職位每天跑一次，把經驗與決定整理進職位的記憶，並提交 `.agent-work` 的 git。
