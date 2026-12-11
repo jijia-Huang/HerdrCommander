@@ -3,7 +3,7 @@
 // `byUser` is set only by the Claude mod's panel buttons (a person pressed
 // them); model-driven calls (MCP, the mod's tools) never set it.
 import { randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 import * as hc from './hc.mjs'
@@ -304,7 +304,7 @@ function viaMessages(job) {
 }
 
 /** The full task, with how to hand the result back, as the worker reads it from a file. */
-export function jobTaskFile(job, followUps = []) {
+export function jobTaskFile(job, followUps = [], ticket = '') {
   const extra = followUps.length === 0 ? [] : ['', '## More from the sender', '', ...followUps.map(one => one.text)]
   const finish = isClaude(job.to_kind)
     ? [
@@ -329,6 +329,7 @@ export function jobTaskFile(job, followUps = []) {
     '',
     job.body,
     ...extra,
+    ...(ticket ? ['', '## Ticket', '', ticket] : []),
     '',
     '## When you finish',
     '',
@@ -461,17 +462,19 @@ async function deliverJob(store, job, paneId, kind) {
     return job
   }
   const tag = ticketTag(job, first)
+  // A typed line stays one line: the ticket's id only, its guide in the task file.
+  const short = ticketTag(job, false)
   const content = tag + (first ? [job.body, ...pending.map(one => one.text)].join('\n\n') : pending.map(one => one.text).join('\n\n'))
   const direct = isClaudeWorker(job, paneId, kind) ? directText(content) : null
   if (first) {
-    writeFileSync(next.task_path, `${BOM}${jobTaskFile(next, pending)}`, 'utf8')
-    text = direct ?? `${tag}${jobPrompt(next)}`
+    writeFileSync(next.task_path, `${BOM}${jobTaskFile(next, pending, ticketGuide(job))}`, 'utf8')
+    text = direct ?? `${short}${jobPrompt(next)}`
   } else if (direct !== null) {
     text = direct
   } else {
     const path = join(store.tasksDir, `${job.job_id}-m${pending[pending.length - 1].seq}.md`)
     writeFileSync(path, `${BOM}${messageFile(next, pending)}`, 'utf8')
-    text = `${tag}${messagePrompt(next, path, pending)}`
+    text = `${short}${messagePrompt(next, path, pending)}`
   }
   next = {
     ...next,
@@ -732,6 +735,7 @@ export function peerMessage(ctx, { text, received_at: receivedAt, from_session: 
     ...(typeof fromSession === 'string' && fromSession !== '' ? { from_session: fromSession } : {}),
   }
   held.store.putJob(job)
+  ticketInstruction(job, `訊息（直接回覆）：${preview(text, 120)}`, { type: 'sender', via: 'peer', job_id: job.job_id, text })
   writeWorkerOutput(job.worker)
   return { recorded: true, job_id: job.job_id, how: open ? 'appended' : 'reopened' }
 }
@@ -884,7 +888,7 @@ export async function message(ctx, { to, text, kind = 'task', from_session: from
   if (active) {
     let job = sender(withMessage(active.job, 'sender', text))
     active.store.putJob(job)
-    ticketNote(job, `指示：${preview(text, 120)}`, { type: 'sender', job_id: job.job_id, text })
+    ticketInstruction(job, `指示：${preview(text, 120)}`, { type: 'sender', job_id: job.job_id, text })
     if (OPEN_JOB.has(job.status)) {
       job = await deliverJob(active.store, job, target.paneId, target.kind)
     }
@@ -925,7 +929,7 @@ export async function message(ctx, { to, text, kind = 'task', from_session: from
     action = 'new'
   }
   held.store.putJob(held.job)
-  ticketNote(held.job, `${action === 'new' ? '派工' : '指示'}（${held.job.job_id}）：${preview(text, 120)}`, { type: 'sender', job_id: held.job.job_id, text })
+  ticketInstruction(held.job, `${action === 'new' ? '派工' : '指示'}（${held.job.job_id}）：${preview(text, 120)}`, { type: 'sender', job_id: held.job.job_id, text })
   const ahead = list.filter(({ job }) => job.job_id !== held.job.job_id && ACTIVE_JOB.has(job.status)).length
   const delivered = await pump(target)
   const job = delivered?.job_id === held.job.job_id ? delivered : held.store.getJob(held.job.job_id)
@@ -1218,6 +1222,7 @@ export async function jobComplete(ctx, { job_id: jobId, summary = '', result, re
     throw new BridgeError('no_result', `pass the full result as "result", or write it to ${job.result_path} first`)
   }
   const done = await finishJob(store, { ...job, summary: String(summary).slice(0, 500), result_path: path, completed_via: 'tool' })
+  ticketNote(done, `回報：${preview(summary || '（沒有摘要）', 200)}`, { type: 'answer', via: 'tool', job_id: job.job_id, text: hasText ? result : String(summary) })
   return { job: done, accepted: true }
 }
 
@@ -1490,11 +1495,11 @@ export async function workerNew(ctx, { kind = 'claude', name, cwd, task, model, 
     throw new BridgeError('same_folder', 'that is this session\'s own folder: use the Agent tool with subagent_type herdr-commander:claude-worker or herdr-commander:codex-worker instead')
   }
   const launch = launchFields(kind, launcher, params)
-  // A Claude worker works on a ticket: the one named (`ticket`, or a first line
+  // A worker works on a ticket: the one named (`ticket`, or a first line
   // `ticket: T-n` of the task), checked before anything is recorded, else a new one.
-  const line = kind === 'claude' ? ticketLine(task) : { ticket: null, task }
+  const line = ticketLine(task)
   task = line.task
-  const asked = kind === 'claude' && (ticket || line.ticket) ? String(ticket || line.ticket).toUpperCase() : null
+  const asked = ticket || line.ticket ? String(ticket || line.ticket).toUpperCase() : null
   if (asked) {
     await checkTicket(asked)
   }
@@ -1504,7 +1509,7 @@ export async function workerNew(ctx, { kind = 'claude', name, cwd, task, model, 
   const store = storeFor(ws)
   const herdrId = newHerdrId('agent', ws)
   const role = launch.launcher ? [launch.launcher, ...Object.values(launch.launch_params ?? {}).map(String).filter(Boolean)].join('/') : ''
-  const ticketId = kind !== 'claude' ? null : asked
+  const ticketId = asked
     ? takeTicket(asked, { herdrId, task })
     : softly(() => tickets.create({ title: description || name || '', folder: dir, role, worker: herdrId, task }).id)
   const worker = {
@@ -1601,16 +1606,49 @@ function ticketOf(job) {
   return findWorkerById(job.worker)?.worker.ticket ?? null
 }
 
+/** How a worker uses its ticket, said once: with the first text it gets (and in a task file). */
+function ticketGuide(job) {
+  const worker = job?.worker ? findWorkerById(job.worker)?.worker ?? null : null
+  const id = worker?.ticket
+  if (!id) {
+    return ''
+  }
+  const tool = worker.worker_kind === 'codex' ? 'the ticket_update tool (MCP server herdr_bridge)' : 'the ticket_update tool (mcp__herdr-commander__ticket_update)'
+  const cli = softly(() => tickets.refreshShim()) ?? CLI_PATH
+  return `This work is ticket ${id}. Keep it current with ${tool}: progress (overwritten: what is done, where you are stuck, what is next), decision and lesson (each one appended), status 卡住 with a reason, or 待確認 when you think it is done (with progress). ticket_get shows it; ticket_list finds others (read any, change only your own). Without those tools: node "${cli}" ticket-get, ticket-list, ticket-update (JSON args).`
+}
+
 /** What starts each text sent to a worker on a ticket: the id, and on the first one how to use it. */
 function ticketTag(job, first) {
   const id = ticketOf(job)
   if (!id) {
     return ''
   }
-  if (!first) {
-    return `[${id}] `
+  return first ? `[${id}] ${ticketGuide(job)}\n\n` : `[${id}] `
+}
+
+/**
+ * A new instruction on the job's ticket: noted, and the ticket back to
+ * 進行中, whatever it was (a worker given more work is neither done nor stuck).
+ */
+function ticketInstruction(job, text, record = null) {
+  const id = ticketOf(job)
+  if (id) {
+    softly(() => tickets.note(id, text, record, t => (t.status === '進行中' ? { ticket: t } : { ticket: { ...t, status: '進行中', reason: '' }, suffix: `；${t.status} → 進行中` })))
   }
-  return `[${id}] This work is ticket ${id}. Keep it current with the ticket_update tool (mcp__herdr-commander__ticket_update): progress (overwritten: what is done, where you are stuck, what is next), decision and lesson (each one appended), status 卡住 with a reason, or 待確認 when you think it is done (with progress). ticket_get shows it; ticket_list finds others (read any, change only your own). Without those tools: node "${CLI_PATH}" ticket-get, ticket-list, ticket-update.\n\n`
+}
+
+/** What the ticket's worker is doing now, from its jobs (docs/tickets.md §5): nothing anyone keeps. */
+function activityOf(workerId) {
+  const hit = workerId ? findWorkerById(workerId) : null
+  if (!hit || !liveWorker(hit.worker)) {
+    return '沒有 worker'
+  }
+  const jobs = jobsFor({ worker: hit.worker, paneId: '' }).map(one => one.job)
+  if (jobs.some(job => OPEN_JOB.has(job.status) && job.events?.at(-1)?.type === 'waiting_background')) {
+    return '等背景工作'
+  }
+  return jobs.some(job => ACTIVE_JOB.has(job.status)) ? '工作中' : '等指示'
 }
 
 /** A system line in the job's ticket (and its full record in the ticket's log). Never fails the job. */
@@ -1662,11 +1700,108 @@ function ownTicket(ctx, id) {
 
 export function ticketGet(ctx, { id } = {}) {
   const { id: pick } = ownTicket(ctx, id)
-  return { ...tickets.get(pick), path: tickets.ticketPath(pick) }
+  const t = tickets.get(pick)
+  return { ...t, activity: activityOf(t.worker), path: tickets.ticketPath(pick) }
 }
 
 export function ticketList(ctx, { folder, role, status, query, limit } = {}) {
-  return { tickets: tickets.list({ folder, role, status, query, limit }), dir: tickets.ticketsDir() }
+  const rows = tickets.list({ folder, role, status, query, limit }).map(row => ({ ...row, activity: activityOf(row.worker) }))
+  return { tickets: rows, dir: tickets.ticketsDir() }
+}
+
+/** Starts a role's consolidation (docs/tickets.md §8): what to look at, as a batch. */
+export function ticketConsolidateBegin(ctx, { role } = {}) {
+  return tickets.consolidateBegin({ role })
+}
+
+/** Marks a batch consolidated, notes where each ticket went, and commits the work folder. */
+export function ticketConsolidateDone(ctx, { batch, notes } = {}) {
+  return tickets.consolidateDone({ batch, notes })
+}
+
+/** Where a turn began: the first transcript line of its prompt (its last 4 MB read; earlier means longer). */
+export function turnStartedAt(transcriptPath, promptId) {
+  if (typeof transcriptPath !== 'string' || transcriptPath === '') {
+    return null
+  }
+  let text = ''
+  let cut = false
+  try {
+    const fd = openSync(transcriptPath, 'r')
+    try {
+      const size = fstatSync(fd).size
+      const take = Math.min(size, 4 * 1024 * 1024)
+      const buffer = Buffer.alloc(take)
+      readSync(fd, buffer, 0, take, size - take)
+      text = buffer.toString('utf8')
+      cut = take < size
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return null
+  }
+  const lines = text.split('\n')
+  if (cut) {
+    lines.shift()
+  }
+  let first = null
+  let starter = null
+  for (const line of lines) {
+    let row
+    try {
+      row = JSON.parse(line)
+    } catch {
+      continue
+    }
+    const at = Date.parse(row?.timestamp ?? '')
+    if (!Number.isFinite(at)) {
+      continue
+    }
+    if (promptId && row.promptId === promptId) {
+      first = first === null ? at : Math.min(first, at)
+    }
+    if (row.type === 'user' && row.origin && typeof row.origin === 'object' && !row.isSidechain) {
+      starter = at
+    }
+  }
+  return first ?? (promptId ? null : starter)
+}
+
+/**
+ * The Stop hook's question (bridge/stop-hook.mjs, docs/tickets.md §6): a
+ * worker on a ticket whose turn ran `minutes` (AGENT_TICKET_REMIND_MINUTES,
+ * default 5) or more without its progress written is held once, to write it.
+ */
+export function ticketReminder(ctx, { session_id: sessionId, transcript_path: transcriptPath, prompt_id: promptId, stop_hook_active: active, minutes, now: at } = {}) {
+  if (active === true) {
+    return { remind: false, why: 'held once already' }
+  }
+  const hit = (typeof sessionId === 'string' && sessionId !== '' ? findWorker(one => one.session_id === sessionId && liveWorker(one)) : null)
+    ?? (ctx.from ? findWorker(one => one.pane_id === ctx.from && liveWorker(one)) : null)
+  const id = hit?.worker.ticket
+  if (!id) {
+    return { remind: false, why: 'not a worker on a ticket' }
+  }
+  const limit = Number(minutes ?? process.env.AGENT_TICKET_REMIND_MINUTES ?? 5)
+  const started = turnStartedAt(transcriptPath, promptId)
+  if (started === null || !Number.isFinite(limit)) {
+    return { remind: false, why: 'turn start unknown' }
+  }
+  const ran = ((typeof at === 'number' ? at : Date.now()) - started) / 60000
+  if (ran < limit) {
+    return { remind: false, why: 'short turn', ticket: id }
+  }
+  const last = tickets.progressAt(id)
+  if (last && Date.parse(last) >= started) {
+    return { remind: false, why: 'progress written', ticket: id }
+  }
+  const tool = hit.worker.worker_kind === 'codex' ? 'ticket_update' : 'ticket_update (mcp__herdr-commander__ticket_update)'
+  return {
+    remind: true,
+    ticket: id,
+    reason: `[${id}] Before this turn ends: it has run ${Math.floor(ran)} minutes and ticket ${id}'s progress was not written in it. Call ${tool} with progress (what is done, where it stands, what is next; a decision or lesson too if there was one; status 待確認 if the work is done, 卡住 with a reason if you are stuck). Then end the turn with your full report again: your last reply is what goes back to whoever gave you the work.`,
+  }
 }
 
 /**
@@ -2003,6 +2138,7 @@ export async function releaseAgent(ctx, { agent = 'claude' } = {}) {
 
 export async function reportSession(ctx, { agent = 'claude', session_id: sessionId }) {
   requireFrom(ctx)
+  softly(() => tickets.refreshShim())
   await runJson(['pane', 'report-agent-session', ctx.from, '--source', SOURCE, '--agent', agent, '--agent-session-id', String(sessionId)])
   return { reported: true }
 }

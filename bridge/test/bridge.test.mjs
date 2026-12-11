@@ -313,7 +313,7 @@ test('lifecycle commands put the pane id right after the subcommand', async () =
 })
 
 test('MCP tools depend on the role', () => {
-  assert.deepEqual(toolsFor('worker').map(tool => tool.name).sort(), ['herdr_agents_list', 'herdr_job_complete', 'herdr_job_get'])
+  assert.deepEqual(toolsFor('worker').map(tool => tool.name).sort(), ['herdr_agents_list', 'herdr_job_complete', 'herdr_job_get', 'ticket_get', 'ticket_list', 'ticket_update'])
   assert.ok(toolsFor('commander').some(tool => tool.name === 'herdr_worker_spawn'))
   assert.equal(toolsFor('commander').some(tool => tool.name === 'herdr_job_complete'), false)
 })
@@ -343,7 +343,7 @@ test('MCP server answers initialize, tools/list and tools/call over stdio', asyn
   child.kill()
   const byId = Object.fromEntries(replies.map(one => [one.id, one]))
   assert.equal(byId[1].result.serverInfo.name, 'herdr-bridge')
-  assert.equal(byId[2].result.tools.length, 3)
+  assert.equal(byId[2].result.tools.length, 6)
   assert.match(byId[3].result.content[0].text, /wA:p2/)
   assert.equal(byId[4].result.isError, true)
 })
@@ -891,7 +891,7 @@ test('Codex workers, Codex senders and Claude panes the bridge did not start kee
   arrange({ agents: [...AGENTS, { ...NINE, agent: 'codex' }], nextPane: 'wA:p9', spawnAgent: 'codex' })
   await ops.workerStart(me, { herdr_id: codex.worker.herdr_id })
   assert.equal(new Store('wA').getJob(codex.job.job_id).status, 'sent')
-  assert.match(prompts('wA:p9')[0][3], /^\[herdr-job /)
+  assert.match(prompts('wA:p9')[0][3], /^\[T-1\] \[herdr-job /)
   // A Claude worker whose sender gave no session (a Codex commander's): typed as before.
   writeFileSync(logPath, '')
   const claude = await ops.workerNew(me, { kind: 'claude', cwd: dir, task: 'x' })
@@ -1177,7 +1177,9 @@ test('a new Claude worker gets a new ticket: its first message names it and says
   const first = new Store('wA').getJob(jobId).outbox.text
   assert.match(first, /^\[T-1\] This work is ticket T-1\. Keep it current with the ticket_update tool \(mcp__herdr-commander__ticket_update\)/)
   assert.ok(first.endsWith('\n\nbuild it'))
-  assert.ok(first.includes('cli.mjs" ticket-get'))
+  const shim = join(dir, 'work', 'ticket.mjs')
+  assert.ok(first.includes(`node "${shim}" ticket-get`), 'the CLI by a path that survives plugin updates')
+  assert.match(readFileSync(shim, 'utf8'), /await import\("file:.*cli\.mjs"\)/)
   const taken = ops.sendTake(me).items[0]
   ops.sendDone(me, { job_id: jobId, send_id: taken.send_id, delivered: true })
   const more = await ops.message(me, { to: herdrId, text: 'and test it', from_session: 'session-boss' })
@@ -1250,12 +1252,141 @@ test('a ticket whose worker died without TaskStop (its pane is gone) can be cont
   assert.deepEqual(tickets.get('T-1').log.map(one => one.text.split('：')[0]), ['開單', '派工（' + new Store('wA').listJobs().at(-1).job_id + '）', '接續', '派工（' + again.job.job_id + '）'])
 })
 
-test('Codex workers get no ticket; a launcher\'s worker names its launcher and parameter values as the role', async () => {
+test('a Codex worker works on a ticket too: its typed line stays one line, the guide is in the task file, its job-complete is the report', async () => {
   new Store('wA').setLease({ pane_id: 'wA:p1', kind: 'claude' })
-  const codex = await ops.workerNew(me, { kind: 'codex', cwd: dir, task: 'ticket: T-1\nreview it' })
-  assert.deepEqual([codex.ticket, codex.worker.ticket, codex.job.body], [null, null, 'ticket: T-1\nreview it'])
+  const codex = await ops.workerNew(me, { kind: 'codex', cwd: dir, task: 'review it', description: 'review' })
+  assert.deepEqual([codex.ticket, codex.worker.ticket], ['T-1', 'T-1'])
+  arrange({ agents: [...AGENTS, { ...NINE, agent: 'codex' }], nextPane: 'wA:p9', spawnAgent: 'codex' })
+  await ops.workerStart(me, { herdr_id: codex.worker.herdr_id })
+  const typed = prompts('wA:p9').at(-1)[3]
+  assert.match(typed, /^\[T-1\] \[herdr-job /)
+  assert.equal(typed.includes('\n'), false, 'one line')
+  const sent = new Store('wA').getJob(codex.job.job_id)
+  assert.match(readFileSync(sent.task_path, 'utf8'), /## Ticket\n\nThis work is ticket T-1\. Keep it current with the ticket_update tool \(MCP server herdr_bridge\)/)
+  await ops.jobComplete(nine, { job_id: sent.job_id, summary: 'two findings', result: 'FULL: two findings' })
+  assert.equal(tickets.get('T-1').log.at(-1).text, '回報：two findings')
+  ops.ticketUpdate(nine, { progress: 'reviewed', status: '待確認' })
+  assert.equal(tickets.get('T-1').status, '待確認', 'its MCP server finds its ticket by its pane')
+})
+
+test('a launcher\'s worker names its launcher and parameter values as the role', async () => {
+  new Store('wA').setLease({ pane_id: 'wA:p1', kind: 'claude' })
   registry({ pool: POOL })
-  const pooled = await ops.workerNew(me, { cwd: dir, task: 'build it', launcher: 'pool', params: { profile: 'h5-slot' }, description: 'H5 build' })
+  const pooled = await ops.workerNew(me, { cwd: dir, task: 'build it', launcher: 'pool', params: { profile: 'web' }, description: 'Web build' })
   const t = tickets.get(pooled.ticket)
-  assert.deepEqual([t.role, t.title], ['pool/h5-slot', 'H5 build'])
+  assert.deepEqual([t.role, t.title], ['pool/web', 'Web build'])
+})
+
+test('a new instruction brings a 待確認 or 卡住 ticket back to 進行中, so closing the worker then does not mark unfinished work 完成', async () => {
+  const { herdrId } = await crossWorker()
+  ops.sendTake(me)
+  await ops.turnEnd(nine, answered('done', { prompt_at: Date.now() }))
+  ops.ticketUpdate(nine, { status: '待確認', progress: 'all done' })
+  await ops.message(me, { to: herdrId, text: 'also handle the empty case', from_session: 'session-boss' })
+  let t = tickets.get('T-1')
+  assert.equal(t.status, '進行中')
+  assert.match(t.log.at(-1).text, /^指示（job-[^）]+）：also handle the empty case；待確認 → 進行中$/)
+  ops.ticketUpdate(nine, { status: '卡住', reason: '等使用者', progress: 'asked' })
+  ops.peerMessage(nine, { text: 'use null', received_at: Date.now() })
+  t = tickets.get('T-1')
+  assert.deepEqual([t.status, t.reason], ['進行中', ''])
+  assert.equal(t.log.at(-1).text, '訊息（直接回覆）：use null；卡住 → 進行中')
+  await ops.stop(me, { target: herdrId })
+  assert.equal(tickets.get('T-1').status, '進行中')
+})
+
+test('a ticket shows what its worker is doing now, from its jobs: working, waiting on background work, waiting for instructions, or no worker', async () => {
+  const { herdrId } = await crossWorker()
+  assert.equal(ops.ticketGet(me, { id: 'T-1' }).activity, '工作中')
+  ops.sendTake(me)
+  await ops.turnEnd(nine, answered('waiting', { prompt_at: Date.now(), background: ['Monitor: build'] }))
+  assert.equal(ops.ticketGet(me, { id: 'T-1' }).activity, '等背景工作')
+  await ops.turnEnd(nine, answered('done', { prompt_at: Date.now() }))
+  assert.equal(ops.ticketList(me).tickets[0].activity, '等指示')
+  await ops.stop(me, { target: herdrId })
+  assert.equal(ops.ticketGet(me, { id: 'T-1' }).activity, '沒有 worker')
+})
+
+/** A transcript whose turn (prompt p2) began `minutes` ago. */
+function transcript(minutes) {
+  const path = join(dir, 'transcript.jsonl')
+  const at = Date.now() - minutes * 60000
+  const rows = [
+    { type: 'user', promptId: 'p1', origin: { kind: 'human' }, timestamp: new Date(at - 3600000).toISOString(), message: { content: 'old' } },
+    { type: 'user', promptId: 'p2', origin: { kind: 'peer' }, timestamp: new Date(at).toISOString(), message: { content: 'build it' } },
+    { type: 'assistant', promptId: 'p2', timestamp: new Date(at + 1000).toISOString(), message: { content: [] } },
+  ]
+  writeFileSync(path, `${rows.map(row => JSON.stringify(row)).join('\n')}\n`)
+  return path
+}
+
+test('the Stop hook holds a worker once when its turn ran 5 minutes without writing its ticket\'s progress', async () => {
+  await crossWorker({ session: 'session-w' })
+  const input = minutes => ({ session_id: 'session-w', transcript_path: transcript(minutes), prompt_id: 'p2', stop_hook_active: false })
+  assert.equal(ops.ticketReminder({}, input(2)).remind, false, 'a short turn')
+  const held = ops.ticketReminder({}, input(7))
+  assert.equal(held.remind, true)
+  assert.match(held.reason, /^\[T-1\] Before this turn ends: it has run 7 minutes .*full report again/)
+  assert.equal(ops.ticketReminder({}, { ...input(7), stop_hook_active: true }).remind, false, 'once')
+  assert.equal(ops.ticketReminder({}, { ...input(7), session_id: 'someone-else' }).remind, false, 'not a worker')
+  ops.ticketUpdate(nine, { decision: 'not progress' })
+  assert.equal(ops.ticketReminder({}, input(7)).remind, true, 'only progress counts')
+  ops.ticketUpdate(nine, { progress: 'built' })
+  assert.equal(ops.ticketReminder({}, input(7)).remind, false, 'progress written this turn')
+  process.env.AGENT_TICKET_REMIND_MINUTES = '10'
+  try {
+    assert.equal(ops.ticketReminder({}, input(8)).remind, false)
+  } finally {
+    delete process.env.AGENT_TICKET_REMIND_MINUTES
+  }
+  assert.equal(ops.turnStartedAt(join(dir, 'nope.jsonl'), 'p2'), null)
+})
+
+test('the Stop hook script prints a block only for such a worker, and nothing on bad input', async () => {
+  await crossWorker({ session: 'session-w' })
+  const run = (input, env) => new Promise(done => {
+    const child = spawn(process.execPath, [join(here, '..', 'stop-hook.mjs')], { env: { ...process.env, ...env } })
+    let out = ''
+    child.stdout.on('data', chunk => { out += chunk })
+    child.on('close', code => done({ code, out }))
+    child.stdin.end(input)
+  })
+  const input = JSON.stringify({ session_id: 'session-w', transcript_path: transcript(9), prompt_id: 'p2', stop_hook_active: false })
+  const held = await run(input, { HERDR_COMMANDER_ROLE: 'worker' })
+  assert.equal(held.code, 0)
+  assert.equal(JSON.parse(held.out).decision, 'block')
+  assert.deepEqual(await run(input, { HERDR_COMMANDER_ROLE: '' }), { code: 0, out: '' }, 'not a worker pane')
+  assert.deepEqual(await run('{ not json', { HERDR_COMMANDER_ROLE: 'worker' }), { code: 0, out: '' })
+})
+
+test('consolidation takes each role\'s new lessons, and a closed ticket\'s decisions, once; done marks them and commits the work folder', () => {
+  const a = tickets.create({ title: 'a', role: 'pool/web', task: 'a' }).id
+  const b = tickets.create({ title: 'b', role: 'pool/web', task: 'b' }).id
+  tickets.create({ title: 'c', role: 'pool/other', task: 'c' })
+  // Written before this minute: one written in the minute a batch begins comes once more in the next (never lost).
+  const early = { at: '2026-01-01 09:00' }
+  tickets.change(a, one => ({ ...one, lessons: [{ ...early, text: 'migrate before e2e' }], decisions: [{ ...early, text: 'button at the bottom' }] }))
+  tickets.change(b, one => ({ ...one, decisions: [{ ...early, text: 'open decision only' }] }))
+  assert.throws(() => ops.ticketConsolidateBegin(me, {}), /role is required/)
+  const first = ops.ticketConsolidateBegin(me, { role: 'pool/web' })
+  assert.deepEqual(first.tickets.map(one => [one.id, one.lessons.map(x => x.text), one.decisions.map(x => x.text)]), [[a, ['migrate before e2e'], []]], 'decisions wait for the ticket to close; b has nothing yet')
+  assert.match(first.report, /consolidation[\\/]\d{4}-\d\d-\d\d-pool-web\.md$/)
+  const done = ops.ticketConsolidateDone(me, { batch: first.batch, notes: { [a]: '_global/e2e.md' } })
+  assert.deepEqual(done.tickets, [a])
+  assert.match(tickets.get(a).log.at(-1).text, /^已整理（批次 .+）：_global\/e2e\.md$/)
+  assert.equal(tickets.get(a).consolidated, first.begun)
+  assert.equal(ops.ticketConsolidateDone(me, { batch: first.batch }).already, true)
+  if (done.commit.committed || !/not found|ENOENT/.test(String(done.commit.error))) {
+    assert.equal(done.commit.committed, true, JSON.stringify(done.commit))
+    assert.equal(existsSync(join(dir, 'work', '.git')), true)
+    assert.match(readFileSync(join(dir, 'work', '.gitignore'), 'utf8'), /ticket\.mjs/)
+  }
+  // Nothing new: no batch. Closed: its decisions come, once.
+  assert.equal(ops.ticketConsolidateBegin(me, { role: 'pool/web' }).batch, null)
+  ops.ticketUpdate(me, { id: b, status: '放棄' })
+  const second = ops.ticketConsolidateBegin(me, { role: 'pool/web' })
+  assert.deepEqual(second.tickets.map(one => [one.id, one.decisions.map(x => x.text)]), [[b, ['open decision only']]])
+  ops.ticketConsolidateDone(me, { batch: second.batch })
+  assert.equal(ops.ticketConsolidateBegin(me, { role: 'pool/web' }).batch, null)
+  assert.throws(() => ops.ticketConsolidateDone(me, { batch: '../x' }), /not a batch id/)
 })

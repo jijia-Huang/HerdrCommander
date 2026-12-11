@@ -42,7 +42,8 @@ async function readStdin() {
     chunks.push(chunk)
   }
   // Windows PowerShell 5.1 puts a BOM in front of what it pipes to a program.
-  return Buffer.concat(chunks).toString('utf8').replace(/^﻿/, '')
+  const text = Buffer.concat(chunks).toString('utf8')
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
 }
 
 async function main() {

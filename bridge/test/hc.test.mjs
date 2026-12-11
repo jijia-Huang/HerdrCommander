@@ -96,6 +96,7 @@ after(() => {
 beforeEach(() => {
   reset()
   process.env.HERDR_BRIDGE_RUNTIME = join(mkdtempSync(join(tmpdir(), 'herdr-hc-')), 'runtime')
+  process.env.AGENT_WORK_DIR = join(process.env.HERDR_BRIDGE_RUNTIME, '..', 'work')
   process.env.HERDR_BRIDGE_HC_SOCKET = pipe
   process.env.HERDR_BRIDGE_BACKEND = 'hc'
   process.env.HERDR_BRIDGE_SETTLE_MS = '1'

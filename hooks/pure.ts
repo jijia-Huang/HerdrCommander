@@ -582,13 +582,13 @@ export const TICKET_TOOLS = [
   {
     name: 'ticket_get',
     command: 'ticket-get',
-    description: 'Show a ticket (a piece of work that outlives sessions and workers): its header (status, folder, role, worker), task, progress, decisions, lessons and log. Without id: the ticket of the work you were given (a herdr worker\'s messages start with it, [T-12]).',
+    description: 'Show a ticket (a piece of work that outlives sessions and workers): its header (status, activity, folder, role, worker), task, progress, decisions, lessons and log. Without id: the ticket of the work you were given (a herdr worker\'s messages start with it, [T-12]).',
     inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'T-12; leave out for your own ticket' } }, additionalProperties: false },
   },
   {
     name: 'ticket_list',
     command: 'ticket-list',
-    description: 'List tickets, newest first: id, title, folder, role, status, worker, updated. Any ticket can be read (ticket_get), for example to see how earlier work on the same thing went.',
+    description: 'List tickets, newest first: id, title, folder, role, status, activity (工作中 / 等背景工作 / 等指示 / 沒有 worker), worker, updated. Any ticket can be read (ticket_get), for example to see how earlier work on the same thing went.',
     inputSchema: {
       type: 'object',
       properties: {

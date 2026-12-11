@@ -45,7 +45,11 @@ export const COMMANDS = {
   'ticket-get': { run: ops.ticketGet },
   'ticket-list': { run: ops.ticketList },
   'ticket-update': { run: ops.ticketUpdate },
+  'ticket-consolidate-begin': { run: ops.ticketConsolidateBegin },
+  'ticket-consolidate-done': { run: ops.ticketConsolidateDone },
 }
+
+const TICKET_STATUS = { type: 'string', enum: ['進行中', '卡住', '待確認', '完成', '放棄'] }
 
 /** MCP tools (Codex side). `roles` lists who sees each tool. */
 export const TOOLS = [
@@ -111,6 +115,51 @@ export const TOOLS = [
     roles: ['commander'],
     description: 'Give up the commander lease of this workspace.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  // Tickets (docs/tickets.md): the same three tools a Claude pane gets from the mod.
+  {
+    name: 'ticket_get',
+    command: 'ticket-get',
+    roles: ['commander', 'worker', 'plain'],
+    description: 'Show a ticket (a piece of work that outlives sessions and workers): its header (status, activity, folder, role, worker), task, progress, decisions, lessons and log. Without id: the ticket of the work you were given (a herdr worker\'s messages start with it, [T-12]).',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'T-12; leave out for your own ticket' } }, additionalProperties: false },
+  },
+  {
+    name: 'ticket_list',
+    command: 'ticket-list',
+    roles: ['commander', 'worker', 'plain'],
+    description: 'List tickets, newest first: id, title, folder, role, status, activity, worker, updated. Any ticket can be read (ticket_get), for example to see how earlier work on the same thing went.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        folder: { type: 'string', description: 'only tickets in this folder or below it' },
+        role: { type: 'string', description: 'only this role (launcher/params, e.g. skillpool/web)' },
+        status: { ...TICKET_STATUS, description: 'only this status' },
+        query: { type: 'string', description: 'words in the id or title' },
+        limit: { type: 'number', description: 'at most this many (default 50)' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ticket_update',
+    command: 'ticket-update',
+    roles: ['commander', 'worker', 'plain'],
+    description: 'Keep your ticket current (without id: your own; a worker changes only its own). progress replaces the last one: what is done, where it is stuck, what is next. decision and lesson are appended with the time. status: 卡住 (with reason) or 待確認 when you think the work is done, each with progress; 進行中 to go on. 完成 and 放棄 are the commander\'s; 待確認 becomes 完成 when the worker is closed.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'T-12; leave out for your own ticket' },
+        progress: { type: 'string', description: 'where the work stands now (replaces the previous progress)' },
+        decision: { type: 'string', description: 'one decision to add' },
+        lesson: { type: 'string', description: 'one lesson to add' },
+        status: { ...TICKET_STATUS, description: 'new status' },
+        reason: { type: 'string', description: 'why it is 卡住' },
+        title: { type: 'string', description: 'new title (commander only)' },
+        related: { type: 'array', items: { type: 'string' }, description: 'related ticket ids (commander only)' },
+      },
+      additionalProperties: false,
+    },
   },
 ]
 

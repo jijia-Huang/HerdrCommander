@@ -111,16 +111,23 @@ Codex 端不變：Codex commander／worker 照舊用 `bridge/mcp.mjs` 的 MCP �
 
 格式、範例、除錯方式，以及「幫新插件接上 herdr」的步驟，都在 **[docs/launchers.md](docs/launchers.md)**。
 
-### 工作單（開發中，feat/tickets）
+### 工作單（0.6.0 起，開發中，feat/tickets）
 
-每個 Claude worker 都在一張工作單上做事。工作單是一個 Markdown 檔，活得比 session、worker、herdr space 都久。設計與還沒做的部分見 **[docs/tickets.md](docs/tickets.md)**。
+每個 herdr worker（Claude 和 Codex 都算）都在一張工作單上做事。工作單是一個 Markdown 檔，活得比 session、worker、herdr space 都久。設計見 **[docs/tickets.md](docs/tickets.md)**，排程整理見 **[docs/consolidation.md](docs/consolidation.md)**。
 
-- **自動開單**：commander 用法不變；開新 Claude worker 時插件自動開一張單（`T-<n>`），開 worker 的結果和之後的通知都會附上單號。Codex worker 目前沒有工作單。
-- **接續同一張單**：任務第一行寫 `ticket: T-12`（`herdr_worker_spawn` 用 `ticket` 欄位）。已結束的單會重新開啟；單上還有活著的 worker 時會被拒絕，改用 SendMessage。
-- **單號跟著訊息走**：worker 收到的第一則訊息會說明這張單和工具的用法，之後每一則都以 `[T-12]` 開頭。
-- **工具**：每個 herdr pane 都有 `ticket_get`、`ticket_list`、`ticket_update`。worker 可以讀所有單，但只能改自己的那張：進度、決定、經驗，狀態只能設成進行中、卡住或待確認。改成卡住或待確認時必須同時寫進度。worker 被關掉時，若單是「待確認」，會自動改成「完成」。
-- **CLI**：`node bridge/cli.mjs ticket-get|ticket-list|ticket-update`。在 PowerShell 裡請把 JSON 從 stdin 傳入，並加上 `--args-stdin`。
-- **存放位置**：`%USERPROFILE%\.agent-work\tickets\`（可用 `AGENT_WORK_DIR` 改到別處）。工作單檔案不能直接用 Write、Edit 修改，只能透過 `ticket_update`。
+- **自動開單**：commander 用法不變。開新 worker 時，插件自動開一張單（`T-<n>`）；開 worker 的結果和之後的通知都會附上單號。
+- **接續同一張單**：任務第一行寫 `ticket: T-12`（`herdr_worker_spawn` 用 `ticket` 欄位）。已結束的單會重新開啟；單上還有活著的 worker 時會被拒絕，請改用 SendMessage。
+- **單號跟著訊息走**：worker 收到的第一則訊息說明這張單和工具的用法，之後每一則都以 `[T-12]` 開頭。
+- **工具**：每個 herdr pane 都有 `ticket_get`、`ticket_list`、`ticket_update`；Codex 透過 bridge 的 MCP 伺服器使用。
+  - worker 可以讀所有單，但只能改自己那張：進度、決定、經驗，狀態只能設成進行中、卡住或待確認。改成卡住或待確認時必須同時寫進度。
+  - 單上會顯示目前的活動狀態：工作中、等背景工作、等指示、沒有 worker。
+- **狀態自動調整**：
+  - 收到新指示時，不是「進行中」的單會自動改回「進行中」。
+  - worker 被關掉時，「待確認」會改成「完成」。
+- **提醒更新**（Stop hook）：Claude worker 這一輪做了 5 分鐘以上（`AGENT_TICKET_REMIND_MINUTES`），卻沒有寫進度，會被擋一次，請它先更新。
+- **排程整理**：`ticket-consolidate-begin`／`ticket-consolidate-done`。每個職位每天跑一次，把經驗與決定整理進職位的記憶，並提交 `.agent-work` 的 git。
+- **CLI**：`node "%USERPROFILE%\.agent-work\ticket.mjs" ticket-get|ticket-list|ticket-update|ticket-consolidate-begin|ticket-consolidate-done`。插件更新後，這個入口會自動指到新的安裝位置。在 PowerShell 裡請把 JSON 從 stdin 傳入，並加上 `--args-stdin`。
+- **存放位置**：`%USERPROFILE%\.agent-work\`（可用 `AGENT_WORK_DIR` 改到別處）。工作單檔案不能直接用 Write、Edit 修改，只能透過 `ticket_update`。
 
 ### 換對話（`/resume`、`/clear`）之後照樣在 herdr 裡（0.2.3 起）
 

@@ -13,7 +13,8 @@
 //   related: T-3, T-9
 //   created: 2026-12-11 14:02
 //   updated: 2026-12-11 16:40
-//   consolidated:
+//   consolidated:                (lessons consolidated up to then)
+//   consolidated_decisions:      (decisions of a closed ticket consolidated up to then)
 //   ---
 //   ## 任務 / ## 進度 / ## 決定 / ## 經驗 / ## 紀錄
 //
@@ -21,17 +22,19 @@
 // gets one more `\` on the way in and loses it on the way out, so it never
 // reads as a section heading. List items (決定, 經驗, 紀錄) are `- <time> text`,
 // their further lines indented by two spaces.
+import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
-import { BridgeError } from './paths.mjs'
+import { BridgeError, CLI_PATH } from './paths.mjs'
 
 export const STATUSES = ['進行中', '卡住', '待確認', '完成', '放棄']
 export const CLOSED = new Set(['完成', '放棄'])
 const SECTIONS = ['任務', '進度', '決定', '經驗', '紀錄']
-const HEAD_KEYS = ['id', 'title', 'folder', 'role', 'status', 'reason', 'worker', 'related', 'created', 'updated', 'consolidated']
+const HEAD_KEYS = ['id', 'title', 'folder', 'role', 'status', 'reason', 'worker', 'related', 'created', 'updated', 'consolidated', 'consolidated_decisions']
 const ID = /^T-[1-9][0-9]*$/
 const LOG_KEEP = 60
 const LOCK_STALE_MS = 10000
@@ -46,14 +49,41 @@ export function ticketsDir() {
   return join(workDir(), 'tickets')
 }
 
+const IGNORE = 'index.json\n*.lock\n*.tmp\nticket.mjs\n'
+
 function ensure() {
   const dir = ticketsDir()
   mkdirSync(dir, { recursive: true })
   const ignore = join(workDir(), '.gitignore')
   if (!existsSync(ignore)) {
-    writeFileSync(ignore, 'index.json\n*.lock\n*.tmp\n', 'utf8')
+    writeFileSync(ignore, IGNORE, 'utf8')
   }
+  refreshShim()
   return dir
+}
+
+/**
+ * `<work dir>/ticket.mjs`: the bridge CLI wherever the plugin is installed now
+ * (its folder changes with each version), for a scheduled task's prompt and
+ * sessions outside herdr. Rewritten only when the plugin moved.
+ */
+export function refreshShim() {
+  const path = join(workDir(), 'ticket.mjs')
+  const text = [
+    '// Written by herdr-commander: runs its bridge CLI, wherever the plugin is installed now.',
+    '// node ticket.mjs <command> [json] [--args-stdin]; commands: ticket-get, ticket-list, ticket-update,',
+    '// ticket-consolidate-begin, ticket-consolidate-done. One JSON line out: { ok, result } or { ok, error }.',
+    `await import(${JSON.stringify(pathToFileURL(CLI_PATH).href)})`,
+    '',
+  ].join('\n')
+  try {
+    if (existsSync(path) && readFileSync(path, 'utf8') === text) {
+      return path
+    }
+    mkdirSync(workDir(), { recursive: true })
+    writeAtomic(path, text)
+  } catch {}
+  return path
 }
 
 export function isId(id) {
@@ -203,7 +233,10 @@ function claimNumber(text) {
 }
 
 function withLock(id, fn) {
-  const lock = join(ticketsDir(), `${id}.lock`)
+  return withFileLock(join(ticketsDir(), `${id}.lock`), fn, id)
+}
+
+function withFileLock(lock, fn, what = 'the work folder') {
   const deadline = Date.now() + LOCK_WAIT_MS
   for (;;) {
     try {
@@ -222,7 +255,7 @@ function withLock(id, fn) {
         continue
       }
       if (Date.now() > deadline) {
-        throw new BridgeError('ticket_busy', `${id} is being written by another process; try again`)
+        throw new BridgeError('ticket_busy', `${what} is being written by another process; try again`)
       }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25)
     }
@@ -294,14 +327,44 @@ export function change(id, fn) {
   })
 }
 
-/** Adds a system line to 紀錄 (and the full record to the log), best effort. */
-export function note(id, text, record = null) {
+/**
+ * Adds a system line to 紀錄 (and the full record to the log). `edit` changes
+ * the ticket in the same write; it may return `{ ticket, suffix }` to add to the line.
+ */
+export function note(id, text, record = null, edit = null) {
   const at = stamp()
-  const out = change(id, t => ({ ...t, log: [...(t.log ?? []), { at, text: oneLine(text).slice(0, 300) }] }))
+  const out = change(id, t => {
+    const edited = edit ? edit(t) : { ticket: t, suffix: '' }
+    const base = edited.ticket
+    return { ...base, log: [...(base.log ?? []), { at, text: `${oneLine(text).slice(0, 300)}${edited.suffix ?? ''}` }] }
+  })
   if (record) {
     appendRecord(id, record)
   }
   return out
+}
+
+/** When the ticket's progress was last written (ISO time, from its log), or null. */
+export function progressAt(id) {
+  let text = ''
+  try {
+    text = readFileSync(join(ticketsDir(), `${requireId(id)}.log.jsonl`), 'utf8')
+  } catch {
+    return null
+  }
+  let last = null
+  for (const line of text.split('\n')) {
+    if (!line.includes('"progress"')) {
+      continue
+    }
+    try {
+      const record = JSON.parse(line)
+      if (record.type === 'update' && typeof record.progress === 'string' && record.progress.trim() !== '') {
+        last = record.at
+      }
+    } catch {}
+  }
+  return last
 }
 
 /** Every ticket's header, newest first; index.json caches each file's by its mtime. */
@@ -332,7 +395,7 @@ export function list({ folder, role, status, query, limit = 50 } = {}) {
     if (!row) {
       try {
         const t = parse(readFileSync(join(dir, name), 'utf8'))
-        row = { id, title: t.title, folder: t.folder, role: t.role, status: t.status, reason: t.reason, worker: t.worker, updated: t.updated, created: t.created }
+        row = { id, title: t.title, folder: t.folder, role: t.role, status: t.status, reason: t.reason, worker: t.worker, updated: t.updated, created: t.created, consolidated: t.consolidated ?? '' }
         index[id] = { mtime, row }
         changed = true
       } catch {
@@ -362,3 +425,140 @@ export function list({ folder, role, status, query, limit = 50 } = {}) {
     .sort((a, b) => Number(b.id.slice(2)) - Number(a.id.slice(2)))
     .slice(0, Math.max(1, Math.min(500, Number(limit) || 50)))
 }
+
+// Consolidation (docs/tickets.md §8) ------------------------------------------------
+
+function consolidationDir() {
+  return join(workDir(), 'consolidation')
+}
+
+function batchPath(batch) {
+  if (!/^[0-9]{12}-[0-9a-f]{4}$/.test(String(batch))) {
+    throw new BridgeError('bad_batch', `not a batch id: ${batch}`)
+  }
+  return join(consolidationDir(), 'batches', `${batch}.json`)
+}
+
+/**
+ * What a role's consolidation should look at now: every lesson since the
+ * ticket was last consolidated (open or not), and the decisions of a closed
+ * ticket since its decisions were. Progress and the task come along to judge
+ * by. The batch is written down so consolidateDone marks exactly these.
+ */
+export function consolidateBegin({ role } = {}) {
+  const want = oneLine(role)
+  if (want === '') {
+    throw new BridgeError('bad_args', 'role is required (a ticket\'s role, as launcher/values: skillpool/web)')
+  }
+  ensure()
+  const begun = stamp()
+  const picked = []
+  for (const row of list({ role: want, limit: 500 })) {
+    let t
+    try {
+      t = get(row.id)
+    } catch {
+      continue
+    }
+    const since = t.consolidated || ''
+    const lessons = (t.lessons ?? []).filter(one => one.at >= since)
+    const closed = CLOSED.has(t.status)
+    const decisionsSince = t.consolidated_decisions || ''
+    const decisions = closed ? (t.decisions ?? []).filter(one => one.at >= decisionsSince) : []
+    if (lessons.length === 0 && decisions.length === 0) {
+      continue
+    }
+    picked.push({
+      id: t.id,
+      title: t.title,
+      folder: t.folder,
+      status: t.status,
+      task: t.task.length > 800 ? `${t.task.slice(0, 800)}…` : t.task,
+      progress: t.progress,
+      lessons,
+      decisions,
+      decisions_due: closed,
+    })
+  }
+  if (picked.length === 0) {
+    return { batch: null, role: want, tickets: [], note: 'nothing new to consolidate' }
+  }
+  const batch = `${begun.replace(/[^0-9]/g, '')}-${randomBytes(2).toString('hex')}`
+  mkdirSync(join(consolidationDir(), 'batches'), { recursive: true })
+  writeAtomic(batchPath(batch), JSON.stringify({ batch, role: want, begun, tickets: picked.map(one => ({ id: one.id, decisions: one.decisions_due })) }, null, 2))
+  const slug = want.replace(/[^A-Za-z0-9._-]+/g, '-')
+  return { batch, role: want, begun, tickets: picked, report: join(consolidationDir(), `${begun.slice(0, 10)}-${slug}.md`) }
+}
+
+/**
+ * Marks a batch consolidated: each ticket's `consolidated` (and, closed,
+ * `consolidated_decisions`) becomes the batch's start, with a line in 紀錄
+ * saying where it went (`notes`: { "T-3": "_global/x.md" }); then the work
+ * folder is committed. Done twice, the second changes nothing.
+ */
+export function consolidateDone({ batch, notes = {} } = {}) {
+  const path = batchPath(batch)
+  if (!existsSync(path)) {
+    throw new BridgeError('no_batch', `no batch ${batch}`)
+  }
+  const held = JSON.parse(readFileSync(path, 'utf8'))
+  if (held.done_at) {
+    return { batch, role: held.role, tickets: held.tickets.map(one => one.id), already: true }
+  }
+  const marked = []
+  for (const one of held.tickets) {
+    try {
+      const where = typeof notes?.[one.id] === 'string' && notes[one.id].trim() !== '' ? `：${oneLine(notes[one.id]).slice(0, 200)}` : ''
+      change(one.id, t => ({
+        ...t,
+        consolidated: held.begun,
+        consolidated_decisions: one.decisions ? held.begun : t.consolidated_decisions ?? '',
+        log: [...(t.log ?? []), { at: stamp(), text: `已整理（批次 ${batch}）${where}` }],
+      }))
+      marked.push(one.id)
+    } catch {}
+  }
+  writeAtomic(path, JSON.stringify({ ...held, done_at: stamp(), notes }, null, 2))
+  const commit = commitWork(`整理 ${held.role}：${marked.join(', ') || '（無）'}（批次 ${batch}）`)
+  return { batch, role: held.role, tickets: marked, commit }
+}
+
+function git(args) {
+  return execFileSync('git', ['-C', workDir(), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }).trim()
+}
+
+/**
+ * Commits everything in the work folder (a git repository, made on first use),
+ * under commit.lock so two consolidations never commit at once. Never throws:
+ * says what happened.
+ */
+export function commitWork(message) {
+  try {
+    ensure()
+    if (!existsSync(join(workDir(), '.git'))) {
+      git(['init', '-q'])
+    }
+    const ignore = join(workDir(), '.gitignore')
+    const kept = readFileSync(ignore, 'utf8')
+    if (!kept.includes('ticket.mjs')) {
+      writeFileSync(ignore, `${kept.replace(/\n?$/, '\n')}ticket.mjs\n`, 'utf8')
+    }
+    return withFileLock(join(workDir(), 'commit.lock'), () => {
+      git(['add', '-A'])
+      if (git(['status', '--porcelain']) === '') {
+        return { committed: false, note: 'nothing changed' }
+      }
+      let who = []
+      try {
+        git(['config', 'user.email'])
+      } catch {
+        who = ['-c', 'user.name=agent-work', '-c', 'user.email=agent-work@localhost']
+      }
+      git([...who, 'commit', '-q', '-m', message])
+      return { committed: true, head: git(['rev-parse', '--short', 'HEAD']) }
+    })
+  } catch (error) {
+    return { committed: false, error: String(error.stderr || error.message || error).trim().slice(0, 300) }
+  }
+}
+

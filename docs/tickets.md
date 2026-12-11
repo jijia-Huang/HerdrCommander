@@ -1,6 +1,6 @@
 # 工作單（規格草稿）
 
-> 狀態：第 0～9 節是 2026-12-11 與使用者討論定案的設計；第 10 節是還沒談的。實作進度見第 11 節（第 1 步在 `feat/tickets` 分支）。
+> 狀態：第 0～9 節是 2026-12-11 與使用者討論定案的設計；第 10 節是還沒談的。實作進度見第 11 節（第 1～4 步都在 `feat/tickets` 分支，尚未合併）。
 
 ## 0. 為什麼要做
 
@@ -109,7 +109,10 @@ consolidated: 2026-12-10 23:00          # 排程最後一次整理它的時間
 - 同一輪只擋一次，不會卡死。
 - 快問快答（例如 commander 問「你現在在幹嘛」）不會被擋。
 - 5 分鐘是起始值，用過再調。
-- ⚠ 要先實測：Stop 事件傳不到 mod（2026-12-10 實測），所以要用傳統的 hooks.json Stop 指令 hook；要確認它能跟 mod 放在同一個插件、`decision: block` 在使用者的環境有效。
+- Stop 事件傳不到 mod（2026-12-10 實測），所以用傳統的 hooks.json Stop 指令 hook（`bridge/stop-hook.mjs`）。2026-12-11 用 `claude -p --plugin-dir` 實測：同一個 hooks.json 可以同時有 `modules` 和 `hooks`，兩邊都會載入；`decision: block` 有效，第二次 Stop 時 `stop_hook_active` 為 true。
+- 「這一輪」從 transcript 裡這一輪 `prompt_id` 的第一行算起；「更新過進度」看工作單 `.log.jsonl` 裡這段時間有沒有寫進度的紀錄，所以用工具或 CLI 寫都算。
+- 擋下時會提醒 worker：更新完要**把完整回報再說一次**，因為這一輪的最後一則回覆才是交回派工者的結果。
+- 分鐘數可以用環境變數 `AGENT_TICKET_REMIND_MINUTES` 調整。
 
 ## 7. 查詢與權限
 
@@ -207,35 +210,59 @@ consolidated: 2026-12-10 23:00          # 排程最後一次整理它的時間
 ## 10. 還沒談的
 
 1. **現有記憶的清理**：跨專案的部分已完成（2026-12-11：放錯在專案記憶裡的工具和平台手法，已搬進職位的 `memory/_global/`）。還剩：一些記憶檔裡的過程細節要不要轉成已結束的歷史單，等工作單系統有了再做。
-2. **Codex worker**：要不要套用同一套；Codex 支援 hooks.json 的 Stop 事件，但要實測。
-3. **實作順序**：Commander、SkillPool、排程各自要改什麼，先做哪個。
+2. ~~Codex worker~~：已套用（第 4 步），但沒有 Stop 提醒，也擋不了直接改單。
+3. ~~實作順序~~：已定案並做完第 1～4 步。
 4. **commander 直接改 profile CLAUDE.md 的例外（`memoryBesideClaudeMd`）**：這是目前 Commander 與 SkillPool 唯一的緊耦合點。排程整理由 SkillPool 的 session 寫記憶之後，這個例外是否還需要。
 
 ## 11. 實作進度
 
-### 第 1 步：發號、存單、工具（2026-12-11，`feat/tickets`，尚未合併）
+全部在 `feat/tickets` 分支（HerdrCommander 0.6.0），SkillPool 的部分在 `feat/where` 分支（0.4.4），都還沒合併、沒推送，也還沒實機跑過。
+
+### 第 1 步：發號、存單、工具
 
 - `bridge/lib/tickets.mjs`：存放、格式、發號、鎖、`index.json`。
-- `ops.mjs` 改了以下幾處：
-  - **派工**：自動開單，或接續指定的單。指定的單不存在、或上面還有活著的 worker，會在建立任何紀錄之前就拒絕。worker 沒經過 TaskStop 就死掉時，會用 `pane get` 確認 pane 真的不在了，才讓別人接手。
-  - **加上單號**：送給 worker 的文字前面加 `[T-n]`。單號只在送出時加上，不存進 job 本身，所以重開的 job 不會出現兩次單號。
-  - **系統紀錄**：派工、指示、回報、等背景工作、這一輪停了沒回報、啟動失敗、關閉時，都會寫一行紀錄。完整文字寫在 `T-n.log.jsonl`。
-  - **TaskStop**：關掉 worker 時，「待確認」會變成「完成」，並解除綁定。
-  - 工作單寫入失敗一律不影響 job 的流程。
-- 新的 bridge 指令：`ticket-get`、`ticket-list`、`ticket-update`。mod 會把它們註冊成 `ticket_*` 工具，內容一律從 stdin 傳，沒有長度限制。
-- `role` 由啟動器名稱和參數值組成（例如 `skillpool/web`），程式裡不認得 SkillPool。
-- mod 會擋直接 Write／Edit 工作單資料夾，所有角色都擋，herdr 以外的 session 也擋。
-- 修正：CLI `--args-stdin` 現在會去掉 PowerShell 管線多加的 BOM。
-- 測試：bridge 93 項全過，其中新增 9 項，包括格式能完整保留各種文字、8 個程序同時發號、權限、接續、死掉的 worker。mod 73 項中過 72 項，新增 5 項；唯一失敗的「原生 TaskStop 被權限拒絕」在改動前就會失敗。型別檢查通過。
+- **派工**：自動開單，或接續指定的單。指定的單不存在、或上面還有活著的 worker，會在建立任何紀錄之前就拒絕。worker 沒經過 TaskStop 就死掉時，會用 `pane get` 確認 pane 真的不在了，才讓別人接手。
+- **加上單號**：送給 worker 的文字前面加 `[T-n]`，只在送出時加，不存進 job。打字送進 pane 的那一行只加 `[T-n]`，工具說明放在任務檔的「## Ticket」段落，所以打字永遠只有一行。
+- **系統紀錄**：派工、指示、commander 直接回覆的訊息、回報、等背景工作、這一輪停了沒回報、啟動失敗、關閉時，都會寫一行紀錄。完整文字寫在 `T-n.log.jsonl`。
+- **狀態**：收到新指示時，不是「進行中」的單會改回「進行中」，並記下原本的狀態。TaskStop 時，「待確認」會變成「完成」，同時解除 worker 綁定。
+- **活動狀態**（第 5 節）：`ticket_get`、`ticket_list` 從 job 推算 `activity`，有工作中、等背景工作、等指示、沒有 worker 四種。worker 已經死掉的單也會顯示「沒有 worker」。
+- **工具與 CLI**：
+  - 指令：`ticket-get`、`ticket-list`、`ticket-update`。
+  - mod 把它們註冊成 `ticket_*` 工具，參數從 stdin 傳，沒有長度限制。在 worker 裡，這三個工具直接放在工具清單上，不用先經過 ToolSearch。
+  - `%USERPROFILE%\.agent-work\ticket.mjs` 是指向目前安裝位置 CLI 的入口，插件更新後會自動改寫。給 worker 的說明和排程用的都是這個路徑。
+- **職位**：`role` 由啟動器名稱和參數值組成，例如 `skillpool/web`。程式裡不認得 SkillPool。
+- **防護**：mod 會擋直接 Write／Edit 工作單資料夾。所有角色都擋，herdr 以外的 session 也擋。
 
-已知缺口與刻意不做的：
+### 第 2 步：Stop hook 提醒
 
-1. 使用者在 worker 的 pane 裡直接打字，或 commander 繞過 bridge、用原生 SendMessage 回覆通知（`peerMessage`）時，訊息不會加上 `[T-n]`：這兩種情況都不經過 bridge 的送出流程。
-2. Codex worker 還沒有工作單、單號和工具，留待第 10 節第 2 項決定。
-3. `.agent-work` 的 `git init` 和提交，跟排程整理一起放到第 3 步做。目前只會建 `.gitignore`。
-4. Stop hook 提醒是第 2 步。
-5. 還沒有實機跑過：目前用的是已安裝的 0.5.1，這一版只在測試裡跑過。
-6. 第 5 節的「活動狀態」（工作中、等背景工作、等指示、沒有 worker）還沒推算，`ticket_get`／`ticket_list` 只顯示工作狀態。
-7. worker 沒經過 TaskStop 就死掉時，單上的 `worker` 欄位會留著舊的 id，要等下一個 worker 接手（派工時會確認 pane 已不在）才會換掉。
-8. 單在「待確認」時又收到新的指示，狀態不會自動改回「進行中」；這時關掉 worker，單會被標成「完成」。要不要在收到新指示時自動改回，待決定。
+- 新增 `bridge/stop-hook.mjs`，並在 `hooks/hooks.json` 加上 `Stop` 指令 hook，做法見第 6 節。
+- 只在 `HERDR_COMMANDER_ROLE=worker` 的 pane 裡做事；用 session id 找 worker，找不到時改用 pane。
+- 任何錯誤都不擋：不會因為提醒壞掉，讓 worker 停不下來。
 
+### 第 3 步：排程整理
+
+- 新指令 `ticket-consolidate-begin`、`ticket-consolidate-done`。檔頭多了 `consolidated_decisions`，讓決定在單結束後只處理一次。
+- 經驗用「≥ 上次整理的那一分鐘」來挑：在開始整理的同一分鐘寫下的經驗，下次會再出現一次。這是寧可重複、不可漏掉；寫入時會先找同主題的條目，所以只會更新，不會重複新增。
+- `consolidate-done` 會提交 `.agent-work`：第一次使用時先 `git init`；提交前先拿 `commit.lock`，避免兩個排程同時提交。沒設定 git 的使用者名稱時，用 `agent-work` 當作者。
+- SkillPool 0.4.4 加了 `skillpool where <profile> [<folder>]`，回傳那個資料夾的專案記憶、跨專案記憶和 CLAUDE.md 的位置；worktree 會對回主資料夾，而且不會建立任何東西。
+- 排程設定、prompt 範本，以及 profile CLAUDE.md 的「工作單」規則，都寫在 [consolidation.md](consolidation.md)。**排程還沒建立，profile 的規則也還沒加。**
+
+### 第 4 步：Codex worker
+
+- Codex worker 也會開單、接續舊單，訊息也會加上 `[T-n]`。
+- Codex 的 bridge MCP 伺服器多了 `ticket_get`、`ticket_list`、`ticket_update`；用 pane 找出 worker，所以一樣只能改自己的單。`herdr_job_complete` 會寫一行「回報」。
+- Codex worker 的說明（`codex/instructions/worker.md`）多了一段工作單的說明。
+- 沒做的：Codex 沒有 Stop 提醒，也沒有 mod 可以擋它直接改工作單檔案。
+
+### 測試
+
+- bridge：99 項全過，其中新增 15 項。
+- mod：75 項中通過 74 項，新增 7 項。唯一失敗的「原生 TaskStop 被權限拒絕」在改動前就會失敗。
+- 型別檢查通過。
+- SkillPool：14 項全過。
+
+### 已知缺口
+
+1. 使用者直接在 worker 的 pane 裡打字的訊息，不會加上 `[T-n]`，也不會寫進紀錄。commander 用原生 SendMessage 直接回覆時，會寫進紀錄，但同樣不會加上單號。
+2. 還沒有實機跑過：目前用的是已安裝的 0.5.1。
+3. 第 10 節第 1、4 項還沒談。
