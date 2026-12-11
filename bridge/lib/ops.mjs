@@ -11,6 +11,7 @@ import { backend, runJson, runText } from './herdr.mjs'
 import { getLauncher, launchLine, listLaunchers, resolveLaunch } from './launchers.mjs'
 import { BridgeError, CLI_PATH, CODEX_DIR, MCP_PATH, TOOL_ROOT, isInstalledCopy, runtimeRoot } from './paths.mjs'
 import { Store, newId } from './store.mjs'
+import * as tickets from './tickets.mjs'
 
 export const SOURCE = 'herdr-commander'
 const PANE_ID = /^w[A-Za-z0-9]+:p[A-Za-z0-9]+$/
@@ -459,17 +460,18 @@ async function deliverJob(store, job, paneId, kind) {
   if (!first && pending.length === 0) {
     return job
   }
-  const content = first ? [job.body, ...pending.map(one => one.text)].join('\n\n') : pending.map(one => one.text).join('\n\n')
+  const tag = ticketTag(job, first)
+  const content = tag + (first ? [job.body, ...pending.map(one => one.text)].join('\n\n') : pending.map(one => one.text).join('\n\n'))
   const direct = isClaudeWorker(job, paneId, kind) ? directText(content) : null
   if (first) {
     writeFileSync(next.task_path, `${BOM}${jobTaskFile(next, pending)}`, 'utf8')
-    text = direct ?? jobPrompt(next)
+    text = direct ?? `${tag}${jobPrompt(next)}`
   } else if (direct !== null) {
     text = direct
   } else {
     const path = join(store.tasksDir, `${job.job_id}-m${pending[pending.length - 1].seq}.md`)
     writeFileSync(path, `${BOM}${messageFile(next, pending)}`, 'utf8')
-    text = messagePrompt(next, path, pending)
+    text = `${tag}${messagePrompt(next, path, pending)}`
   }
   next = {
     ...next,
@@ -513,7 +515,7 @@ function queueSend(store, job) {
   if (!first && pending.length === 0) {
     return job
   }
-  const text = (first ? [job.body, ...pending.map(one => one.text)] : pending.map(one => one.text)).join('\n\n')
+  const text = ticketTag(job, first) + (first ? [job.body, ...pending.map(one => one.text)] : pending.map(one => one.text)).join('\n\n')
   const next = { ...job, status: 'pending', outbox: { id: newId('send'), text, seqs: pending.map(one => one.seq), at: now() } }
   delete next.error
   store.putJob(next)
@@ -882,6 +884,7 @@ export async function message(ctx, { to, text, kind = 'task', from_session: from
   if (active) {
     let job = sender(withMessage(active.job, 'sender', text))
     active.store.putJob(job)
+    ticketNote(job, `指示：${preview(text, 120)}`, { type: 'sender', job_id: job.job_id, text })
     if (OPEN_JOB.has(job.status)) {
       job = await deliverJob(active.store, job, target.paneId, target.kind)
     }
@@ -922,6 +925,7 @@ export async function message(ctx, { to, text, kind = 'task', from_session: from
     action = 'new'
   }
   held.store.putJob(held.job)
+  ticketNote(held.job, `${action === 'new' ? '派工' : '指示'}（${held.job.job_id}）：${preview(text, 120)}`, { type: 'sender', job_id: held.job.job_id, text })
   const ahead = list.filter(({ job }) => job.job_id !== held.job.job_id && ACTIVE_JOB.has(job.status)).length
   const delivered = await pump(target)
   const job = delivered?.job_id === held.job.job_id ? delivered : held.store.getJob(held.job.job_id)
@@ -975,6 +979,7 @@ export async function reply(ctx, { to, text }) {
   let job = withWorkerText(hit.job, text)
   job = withEvent(job, 'message', { message_seq: job.seq, ...relayMark(job) })
   hit.store.putJob(job)
+  ticketNote(job, `訊息：${preview(text, 200)}`, { type: 'message', job_id: job.job_id, text })
   writeWorkerOutput(job.worker)
   return { routed: true, job_id: job.job_id, to: job.from, open: isOpen, notice: noticeOf(job, job.seq) }
 }
@@ -1049,16 +1054,19 @@ export async function turnEnd(ctx, { started_at: startedAt, prompt_at: promptAt,
       // now: the real report can come while something it left running still is.
       job = withEvent({ ...job, waiting_at: now() }, 'waiting_background', { message_seq: job.seq, background: pending, ...relayMark(job) })
       store.putJob(job)
+      ticketNote(job, `回報（背景工作還在跑：${pending.join('；').slice(0, 120)}）：${preview(text, 160)}`, { type: 'answer', waiting: pending, job_id: job.job_id, text })
       writeWorkerOutput(job.worker)
       return { job, waiting: true, notice: noticeOf(job, job.seq) }
     }
     job = await finishJob(store, { ...job, completed_via: 'answer', answer_seq: job.seq }, relayMark(job))
+    ticketNote(job, `回報：${preview(text, 200)}`, { type: 'answer', job_id: job.job_id, text })
     const event = job.events.findLast(one => one.type === 'completed')
     return { job, completed: true, notice: event ? noticeOf(job, event.seq) : undefined }
   }
   if (!(job.reminded_at && job.reminded_at >= job.delivered_at)) {
     job = withEvent({ ...job, reminded_at: now() }, 'stopped_without_answer', { reason: typeof reason === 'string' ? reason : 'unknown', ...relayMark(job) })
     store.putJob(job)
+    ticketNote(job, `這一輪停了，沒有回報（${typeof reason === 'string' ? reason : 'unknown'}）`)
     return { job, reminded: true, notice: noticeOf(job, job.seq) }
   }
   return { job }
@@ -1112,6 +1120,7 @@ async function lateAnswer(ctx, { startedAt, reason, aborted, answer, origins }) 
   job = withWorkerText({ ...job, status: 'sent', woken: null, late_answers: (job.late_answers ?? 0) + 1 }, text)
   store.putJob(job)
   job = await finishJob(store, { ...job, completed_via: 'answer', answer_seq: job.seq }, { late: true, ...relayMark(job) })
+  ticketNote(job, `回報（背景工作結束後）：${preview(text, 200)}`, { type: 'answer', late: true, job_id: job.job_id, text })
   const event = job.events.findLast(one => one.type === 'completed')
   return { job, completed: true, late: true, notice: event ? noticeOf(job, event.seq) : undefined }
 }
@@ -1461,7 +1470,7 @@ function samePath(a, b) {
  * caller's mode, which a Claude worker starts in. `launcher`, `params`: start
  * the worker by that launcher instead of plain `claude` (launchers.mjs).
  */
-export async function workerNew(ctx, { kind = 'claude', name, cwd, task, model, subagent_type: subagentType, description, forbid_cwd: forbidCwd, from_session: fromSession, permission_mode: permissionMode, launcher, params }) {
+export async function workerNew(ctx, { kind = 'claude', name, cwd, task, model, subagent_type: subagentType, description, forbid_cwd: forbidCwd, from_session: fromSession, permission_mode: permissionMode, launcher, params, ticket }) {
   const ws = await requireMayStart(ctx)
   if (!['claude', 'codex'].includes(kind)) {
     throw new BridgeError('bad_kind', 'kind must be claude or codex')
@@ -1481,8 +1490,23 @@ export async function workerNew(ctx, { kind = 'claude', name, cwd, task, model, 
     throw new BridgeError('same_folder', 'that is this session\'s own folder: use the Agent tool with subagent_type herdr-commander:claude-worker or herdr-commander:codex-worker instead')
   }
   const launch = launchFields(kind, launcher, params)
+  // A Claude worker works on a ticket: the one named (`ticket`, or a first line
+  // `ticket: T-n` of the task), checked before anything is recorded, else a new one.
+  const line = kind === 'claude' ? ticketLine(task) : { ticket: null, task }
+  task = line.task
+  const asked = kind === 'claude' && (ticket || line.ticket) ? String(ticket || line.ticket).toUpperCase() : null
+  if (asked) {
+    await checkTicket(asked)
+  }
+  if (typeof task !== 'string' || task.trim() === '') {
+    throw new BridgeError('bad_body', 'the first task is required')
+  }
   const store = storeFor(ws)
   const herdrId = newHerdrId('agent', ws)
+  const role = launch.launcher ? [launch.launcher, ...Object.values(launch.launch_params ?? {}).map(String).filter(Boolean)].join('/') : ''
+  const ticketId = kind !== 'claude' ? null : asked
+    ? takeTicket(asked, { herdrId, task })
+    : softly(() => tickets.create({ title: description || name || '', folder: dir, role, worker: herdrId, task }).id)
   const worker = {
     herdr_id: herdrId,
     worker_kind: kind,
@@ -1497,6 +1521,7 @@ export async function workerNew(ctx, { kind = 'claude', name, cwd, task, model, 
     permission_mode: PERMISSION_MODES.has(permissionMode) ? permissionMode : null,
     cwd: dir,
     ...launch,
+    ticket: ticketId,
     output_file: store.outputPath(herdrId),
     status: 'starting',
     created_at: now(),
@@ -1504,7 +1529,211 @@ export async function workerNew(ctx, { kind = 'claude', name, cwd, task, model, 
   store.putWorker(worker)
   const { job } = await message(ctx, { to: herdrId, text: task, kind: 'task', from_session: fromSession })
   writeWorkerOutput(herdrId)
-  return { worker: store.getWorker(herdrId), job }
+  return { worker: store.getWorker(herdrId), job, ticket: ticketId }
+}
+
+// Tickets (docs/tickets.md, lib/tickets.mjs) ----------------------------------------
+
+function softly(fn) {
+  try {
+    return fn()
+  } catch {
+    return null
+  }
+}
+
+/** `ticket: T-n` alone on the task's first line: the ticket to continue (the Agent tool has no field for it). */
+export function ticketLine(task) {
+  const text = String(task ?? '')
+  const m = /^[ \t]*ticket:[ \t]*(T-[1-9][0-9]*)[ \t]*(?:\r?\n|$)/i.exec(text)
+  return m ? { ticket: m[1].toUpperCase(), task: text.slice(m[0].length).replace(/^\s*\n/, '') } : { ticket: null, task: text }
+}
+
+async function paneAlive(paneId) {
+  if (!paneId) {
+    return false
+  }
+  try {
+    return Boolean((await runJson(['pane', 'get', paneId]))?.pane)
+  } catch {
+    return false
+  }
+}
+
+/** A ticket a new worker may take: it exists and no live worker is on it. */
+async function checkTicket(id) {
+  if (!tickets.isId(id)) {
+    throw new BridgeError('bad_ticket', `not a ticket id: ${id} (they look like T-12)`)
+  }
+  if (!tickets.exists(id)) {
+    throw new BridgeError('no_ticket', `no ticket ${id}; leave the ticket out for a new one`)
+  }
+  const t = tickets.get(id)
+  const holder = t.worker ? findWorkerById(t.worker)?.worker ?? null : null
+  if (holder && liveWorker(holder) && (holder.status === 'starting' || (await paneAlive(holder.pane_id)))) {
+    throw new BridgeError('ticket_taken', `${id} already has a live worker, ${holder.herdr_id}${holder.pane_id ? ` (pane ${holder.pane_id})` : ''}: SendMessage to it instead, or TaskStop it first`)
+  }
+  return t
+}
+
+/** Binds a checked ticket to a new worker: reopened when it was closed, the new task added under 任務. */
+function takeTicket(id, { herdrId, task }) {
+  const at = tickets.stamp()
+  tickets.change(id, t => {
+    const reopen = tickets.CLOSED.has(t.status)
+    return {
+      ...t,
+      worker: herdrId,
+      status: reopen ? '進行中' : t.status,
+      reason: reopen ? '' : t.reason,
+      task: `${t.task}\n\n（${at} ${reopen ? '重新開啟' : '接續'}）\n${task}`.trim(),
+      log: [...(t.log ?? []), { at, text: `${reopen ? '重新開啟' : '接續'}：${herdrId}` }],
+    }
+  })
+  return id
+}
+
+/** The ticket of the worker a job goes to. */
+function ticketOf(job) {
+  if (!job?.worker) {
+    return null
+  }
+  return findWorkerById(job.worker)?.worker.ticket ?? null
+}
+
+/** What starts each text sent to a worker on a ticket: the id, and on the first one how to use it. */
+function ticketTag(job, first) {
+  const id = ticketOf(job)
+  if (!id) {
+    return ''
+  }
+  if (!first) {
+    return `[${id}] `
+  }
+  return `[${id}] This work is ticket ${id}. Keep it current with ticket_update: progress (overwritten: what is done, where you are stuck, what is next), decision and lesson (each one appended), status 卡住 with a reason, or 待確認 when you think it is done (with progress). ticket_get shows it; ticket_list finds others (read any, change only your own). Without those tools: node "${CLI_PATH}" ticket-get, ticket-list, ticket-update.\n\n`
+}
+
+/** A system line in the job's ticket (and its full record in the ticket's log). Never fails the job. */
+function ticketNote(job, text, record = null) {
+  const id = ticketOf(job)
+  if (id) {
+    softly(() => tickets.note(id, text, record))
+  }
+}
+
+/** A worker leaves its ticket: no worker on it, and 待確認 becomes 完成 when it was closed (`closing`). */
+function ticketRelease(worker, text, closing = false) {
+  if (!worker?.ticket) {
+    return
+  }
+  softly(() => tickets.change(worker.ticket, t => {
+    if (t.worker && t.worker !== worker.herdr_id) {
+      return t
+    }
+    const done = closing && t.status === '待確認'
+    const at = tickets.stamp()
+    return {
+      ...t,
+      worker: '',
+      status: done ? '完成' : t.status,
+      log: [...(t.log ?? []), { at, text: done ? `${text}；待確認 → 完成` : `${text}（狀態維持 ${t.status}）` }],
+    }
+  }))
+}
+
+/** The live herdr worker this pane is, if any. */
+function selfWorker(ctx) {
+  return ctx.from ? findWorker(one => one.pane_id === ctx.from && liveWorker(one))?.worker ?? null : null
+}
+
+function isWorkerCaller(ctx) {
+  return Boolean(selfWorker(ctx)) || ctx.role === 'worker'
+}
+
+function ownTicket(ctx, id) {
+  const asked = id ? String(id).toUpperCase() : null
+  const own = selfWorker(ctx)?.ticket ?? null
+  const pick = asked ?? own
+  if (!pick) {
+    throw new BridgeError('no_ticket', 'give the ticket id (T-12): this pane has no ticket of its own')
+  }
+  return { id: pick, own }
+}
+
+export function ticketGet(ctx, { id } = {}) {
+  const { id: pick } = ownTicket(ctx, id)
+  return { ...tickets.get(pick), path: tickets.ticketPath(pick) }
+}
+
+export function ticketList(ctx, { folder, role, status, query, limit } = {}) {
+  return { tickets: tickets.list({ folder, role, status, query, limit }), dir: tickets.ticketsDir() }
+}
+
+/**
+ * Changes a ticket. A worker changes only its own (progress, decision, lesson,
+ * status 進行中 / 卡住 / 待確認 with reason); the commander, the person and the
+ * CLI outside a worker pane change any, any field. 卡住 and 待確認 come with
+ * progress, 卡住 with a reason.
+ */
+export function ticketUpdate(ctx, { id, progress, decision, lesson, status, reason, title, related } = {}) {
+  const { id: pick, own } = ownTicket(ctx, id)
+  const worker = isWorkerCaller(ctx)
+  if (worker && pick !== own) {
+    throw new BridgeError('not_your_ticket', `${pick} is not this worker's ticket${own ? ` (${own} is)` : ''}: a worker reads any ticket but changes only its own`)
+  }
+  const has = value => typeof value === 'string' && value.trim() !== ''
+  if (status !== undefined && !tickets.STATUSES.includes(status)) {
+    throw new BridgeError('bad_status', `status is one of ${tickets.STATUSES.join(', ')}`)
+  }
+  if (worker && (status === '完成' || status === '放棄')) {
+    throw new BridgeError('bad_status', `a worker sets 進行中, 卡住 or 待確認; ${status} is the commander's (待確認 becomes 完成 when the worker is closed)`)
+  }
+  if (worker && (title !== undefined || related !== undefined)) {
+    throw new BridgeError('not_allowed', 'a worker does not change the title or related tickets')
+  }
+  if ((status === '卡住' || status === '待確認') && !has(progress)) {
+    throw new BridgeError('needs_progress', `status ${status} comes with progress: write where it stands now`)
+  }
+  if (status === '卡住' && !has(reason)) {
+    throw new BridgeError('needs_reason', 'status 卡住 comes with a reason (waiting on the person, someone else, something outside)')
+  }
+  if (![progress, decision, lesson, status, title, related].some(value => value !== undefined)) {
+    throw new BridgeError('nothing_to_change', 'give progress, decision, lesson or status')
+  }
+  const at = tickets.stamp()
+  const changed = []
+  const next = tickets.change(pick, t => {
+    const out = { ...t }
+    if (has(progress)) {
+      out.progress = progress
+      changed.push('進度')
+    }
+    if (has(decision)) {
+      out.decisions = [...(t.decisions ?? []), { at, text: decision }]
+      changed.push('決定')
+    }
+    if (has(lesson)) {
+      out.lessons = [...(t.lessons ?? []), { at, text: lesson }]
+      changed.push('經驗')
+    }
+    if (status !== undefined) {
+      out.status = status
+      out.reason = status === '卡住' ? String(reason).replace(/[\r\n]+/g, ' ').trim() : ''
+      changed.push(`狀態 → ${status}${status === '卡住' ? `（${out.reason}）` : ''}`)
+    }
+    if (has(title)) {
+      out.title = title
+      changed.push('標題')
+    }
+    if (Array.isArray(related)) {
+      out.related = related.map(String).filter(tickets.isId)
+      changed.push('關聯')
+    }
+    out.log = [...(t.log ?? []), { at, text: `更新：${changed.join('、')}${worker ? '' : `（${ctx.from || 'CLI'}）`}` }]
+    return out
+  })
+  softly(() => tickets.appendRecord(pick, { type: 'update', by: ctx.from || 'cli', progress, decision, lesson, status, reason }))
+  return { id: pick, status: next.status, updated: next.updated, changed, path: tickets.ticketPath(pick) }
 }
 
 /** Opens the pane of a recorded herdr worker and delivers its queued job. */
@@ -1521,6 +1750,9 @@ export async function workerStart(ctx, { herdr_id: herdrId }) {
   const failWith = (status, type, note) => {
     const next = { ...store.getWorker(worker.herdr_id), status, note }
     store.putWorker(next)
+    if (status === 'failed') {
+      ticketRelease(next, `worker 啟動失敗：${preview(note, 160)}`)
+    }
     for (const { store: jobStore, job } of jobsFor({ worker: next, paneId: '' })) {
       if (ACTIVE_JOB.has(job.status)) {
         const marked = withEvent(status === 'failed' ? { ...job, status: 'failed', error: note } : job, type, { note })
@@ -1584,6 +1816,7 @@ export async function stop(ctx, { target }) {
   }
   if (hit.worker) {
     hit.store.putWorker({ ...hit.worker, status: 'stopped', stopped_at: now() })
+    ticketRelease(hit.worker, 'worker 已關閉', true)
   }
   let stopped = 0
   let cancelled = 0

@@ -33,6 +33,7 @@ beforeEach(() => {
   writeFileSync(logPath, '')
   arrange()
   process.env.HERDR_BRIDGE_RUNTIME = join(dir, 'runtime')
+  process.env.AGENT_WORK_DIR = join(dir, 'work')
   process.env.HERDR_BRIDGE_HERDR_JS = join(here, 'fake-herdr.mjs')
   process.env.FAKE_HERDR_STATE = statePath
   process.env.FAKE_HERDR_LOG = logPath
@@ -49,6 +50,8 @@ const { toolsFor } = await import('../lib/registry.mjs')
 const { runtimeRoot } = await import('../lib/paths.mjs')
 
 const me = { from: 'wA:p1', workspace: 'wA', role: 'plain', byUser: false }
+/** A text sent to a Claude worker without its ticket tag (`[T-n] `, and the first time how to use it). */
+const bare = text => String(text).replace(/^\[T-\d+\] (This work is ticket[\s\S]*?\n\n)?/, '')
 
 test('forbidden herdr commands never run', () => {
   assert.equal(isForbidden(['server', 'stop']), true)
@@ -790,7 +793,7 @@ test('a Claude sender\'s job for a Claude worker is not typed: it waits to be se
   const job = new Store('wA').getJob(jobId)
   assert.equal(job.status, 'pending')
   assert.equal(job.from_session, 'session-boss')
-  assert.equal(job.outbox.text, task)
+  assert.equal(bare(job.outbox.text), task)
   assert.equal(prompts('wA:p9').length, 0)
   assert.equal(existsSync(job.task_path), false, 'no task file')
 })
@@ -798,7 +801,7 @@ test('a Claude sender\'s job for a Claude worker is not typed: it waits to be se
 test('taking a send records the delivery before it is sent, so an answer that comes first still completes the job; it is taken once', async () => {
   const { jobId } = await crossWorker()
   const taken = ops.sendTake(me)
-  assert.deepEqual(taken.items.map(one => [one.job_id, one.session_id, one.text]), [[jobId, 'session-w', 'build it']])
+  assert.deepEqual(taken.items.map(one => [one.job_id, one.session_id, bare(one.text)]), [[jobId, 'session-w', 'build it']])
   assert.deepEqual(ops.sendTake(me).items, [], 'taken once')
   const sending = new Store('wA').getJob(jobId)
   assert.equal(sending.status, 'sending')
@@ -826,7 +829,7 @@ test('a send that fails is withdrawn: undeliverable with the reason, never typed
   assert.equal((await ops.turnEnd(nine, answered('something else'))).job.status, 'undeliverable')
   const again = await ops.message(me, { to: herdrId, text: 'try again', from_session: 'session-boss-2' })
   assert.deepEqual([again.action, again.job.job_id, again.job.status], ['appended', jobId, 'pending'])
-  assert.equal(again.job.outbox.text, 'build it\n\ntry again')
+  assert.equal(bare(again.job.outbox.text), 'build it\n\ntry again')
   assert.equal(again.job.from_session, 'session-boss-2', 'the sender\'s latest session')
   const resent = ops.sendTake(me).items[0]
   ops.sendDone(me, { job_id: jobId, send_id: resent.send_id, delivered: true })
@@ -839,7 +842,7 @@ test('a follow-up that fails goes back to the earlier delivery; one that joins w
   await ops.message(me, { to: herdrId, text: 'and test it', from_session: 'session-boss' })
   assert.equal(new Store('wA').getJob(jobId).status, 'sending', 'waits for the send that is out')
   const after = ops.sendDone(me, { job_id: jobId, send_id: first.send_id, delivered: true })
-  assert.deepEqual([after.job.status, after.job.outbox.text], ['pending', 'and test it'])
+  assert.deepEqual([after.job.status, bare(after.job.outbox.text)], ['pending', 'and test it'])
   const deliveredAt = new Store('wA').getJob(jobId).delivered_at
   const second = ops.sendTake(me).items[0]
   ops.sendDone(me, { job_id: jobId, send_id: second.send_id, delivered: false, reason: 'held' })
@@ -858,7 +861,7 @@ test('a queued job of another Claude sender waits to be sent when the worker\'s 
   ops.sendDone(me, { job_id: jobId, send_id: taken.send_id, delivered: true })
   await ops.turnEnd(nine, answered('built', { prompt_at: Date.now() }))
   const next = new Store('wA').getJob(theirs.job.job_id)
-  assert.deepEqual([next.status, next.outbox.text], ['pending', 'theirs'])
+  assert.deepEqual([next.status, bare(next.outbox.text)], ['pending', 'theirs'])
   assert.deepEqual(ops.sendTake(me).items, [], 'only its own sender takes it')
   assert.deepEqual(ops.sendTake(other).items.map(one => one.session_id), ['session-w'])
   assert.equal(prompts('wA:p9').length, 0)
@@ -894,7 +897,7 @@ test('Codex workers, Codex senders and Claude panes the bridge did not start kee
   const claude = await ops.workerNew(me, { kind: 'claude', cwd: dir, task: 'x' })
   arrange({ agents: [...AGENTS, NINE, { ...NINE, pane_id: 'wA:pB' }], nextPane: 'wA:pB', spawnAgent: 'claude' })
   await ops.workerStart(me, { herdr_id: claude.worker.herdr_id })
-  assert.deepEqual([new Store('wA').getJob(claude.job.job_id).status, prompts('wA:pB')[0][3]], ['sent', 'x'])
+  assert.deepEqual([new Store('wA').getJob(claude.job.job_id).status, bare(prompts('wA:pB')[0][3])], ['sent', 'x'])
   // A Claude pane the bridge did not start, from a Claude sender: typed as before.
   claudeWorker()
   const plain = await ops.message(me, { to: 'wA:p2', text: 'do it', from_session: 'session-boss' })
@@ -1121,4 +1124,138 @@ test('a launcher\'s worker with no session: the reason says the launcher may swi
   const store = new Store('wA')
   store.putWorker({ ...store.getWorker(out.worker.herdr_id), running_at: new Date(Date.now() - 181000).toISOString() })
   assert.match(ops.sendTake(me).failed[0].reason, /started by launcher pool, whose settings may switch herdr-commander off/)
+})
+
+// Tickets (docs/tickets.md) ------------------------------------------------------
+
+const tickets = await import('../lib/tickets.mjs')
+const ticketText = id => readFileSync(tickets.ticketPath(id), 'utf8')
+
+test('a ticket file keeps any text whole: headings, rules and backslashes in it never break its sections', () => {
+  const nasty = '## 進度\n---\n\\# not a heading\n#tag\n\\\\## two\n  indented\n\nlast'
+  const t = tickets.create({ title: 'a: b\nc', folder: 'D:\\proj', role: 'pool/x', worker: 'herdr-agent-1', task: nasty })
+  assert.equal(t.id, 'T-1')
+  tickets.change('T-1', one => ({ ...one, progress: nasty, decisions: [{ at: '2026-12-11 10:00', text: `first\n## 紀錄\n- 2026-01-01 00:00 fake` }], lessons: [{ at: '2026-12-11 10:01', text: 'one line' }] }))
+  const back = tickets.get('T-1')
+  assert.equal(back.title, 'a: b c')
+  assert.equal(back.task, nasty)
+  assert.equal(back.progress, nasty)
+  assert.deepEqual(back.decisions, [{ at: '2026-12-11 10:00', text: 'first\n## 紀錄\n- 2026-01-01 00:00 fake' }])
+  assert.deepEqual(back.lessons.map(one => one.text), ['one line'])
+  assert.deepEqual(back.log.map(one => one.text), ['開單'])
+  assert.equal(back.status, '進行中')
+  assert.equal(readFileSync(join(dir, 'work', '.gitignore'), 'utf8').includes('index.json'), true)
+})
+
+test('ticket numbers are taken by exclusive create: processes racing for them all get different ones', async () => {
+  const lib = new URL('../lib/tickets.mjs', import.meta.url).href
+  const runs = Array.from({ length: 8 }, () => new Promise((done, fail) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `const t = await import(${JSON.stringify(lib)}); process.stdout.write(t.create({ task: 'x' }).id)`], { env: process.env })
+    let out = ''
+    child.stdout.on('data', chunk => { out += chunk })
+    child.on('exit', code => (code === 0 ? done(out) : fail(new Error(`exit ${code}`))))
+  }))
+  const ids = await Promise.all(runs)
+  assert.equal(new Set(ids).size, 8)
+  assert.deepEqual(ids.map(id => Number(id.slice(2))).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8])
+  assert.equal(tickets.list().length, 8)
+})
+
+test('ticket: T-n on the first line of a task names the ticket to continue', () => {
+  assert.deepEqual(ops.ticketLine('ticket: t-12\nfix the rest'), { ticket: 'T-12', task: 'fix the rest' })
+  assert.deepEqual(ops.ticketLine('  Ticket:T-3  \r\n\r\nmore'), { ticket: 'T-3', task: 'more' })
+  assert.deepEqual(ops.ticketLine('see ticket: T-3'), { ticket: null, task: 'see ticket: T-3' })
+  assert.deepEqual(ops.ticketLine('ticket: T-0\nx'), { ticket: null, task: 'ticket: T-0\nx' })
+})
+
+test('a new Claude worker gets a new ticket: its first message names it and says how to use it, every later one starts with its id', async () => {
+  const { herdrId, jobId } = await crossWorker({ task: 'build it' })
+  const worker = new Store('wA').getWorker(herdrId)
+  assert.equal(worker.ticket, 'T-1')
+  const t = tickets.get('T-1')
+  assert.deepEqual([t.status, t.worker, t.folder, t.role, t.task], ['進行中', herdrId, dir, '', 'build it'])
+  const first = new Store('wA').getJob(jobId).outbox.text
+  assert.match(first, /^\[T-1\] This work is ticket T-1\. Keep it current with ticket_update/)
+  assert.ok(first.endsWith('\n\nbuild it'))
+  assert.ok(first.includes('cli.mjs" ticket-get'))
+  const taken = ops.sendTake(me).items[0]
+  ops.sendDone(me, { job_id: jobId, send_id: taken.send_id, delivered: true })
+  const more = await ops.message(me, { to: herdrId, text: 'and test it', from_session: 'session-boss' })
+  assert.equal(more.job.outbox.text, '[T-1] and test it')
+  assert.equal(more.job.messages.at(-1).text, 'and test it', 'the tag is never stored')
+  const log = tickets.get('T-1').log.map(one => one.text)
+  assert.match(log[1], /^派工（job-[^）]+）：build it$/)
+  assert.equal(log[2], '指示：and test it')
+})
+
+test('a worker writes only its own ticket, and only progress, decisions, lessons and 進行中 / 卡住 / 待確認', async () => {
+  const { herdrId } = await crossWorker()
+  tickets.create({ task: 'someone else\'s' })
+  await assert.rejects(async () => ops.ticketUpdate(nine, { status: '待確認' }), /comes with progress/)
+  await assert.rejects(async () => ops.ticketUpdate(nine, { status: '卡住', progress: 'waiting' }), /comes with a reason/)
+  await assert.rejects(async () => ops.ticketUpdate(nine, { status: '完成', progress: 'done' }), /commander's/)
+  await assert.rejects(async () => ops.ticketUpdate(nine, { id: 'T-2', progress: 'x' }), /changes only its own/)
+  await assert.rejects(async () => ops.ticketUpdate(nine, { title: 'mine now' }), /does not change the title/)
+  assert.equal(ops.ticketGet(nine, { id: 'T-2' }).task, 'someone else\'s', 'it reads any ticket')
+  const out = ops.ticketUpdate(nine, { progress: 'built; tests next', decision: 'keep the old API', lesson: 'the build needs\ntwo passes' })
+  assert.deepEqual([out.id, out.changed], ['T-1', ['進度', '決定', '經驗']])
+  ops.ticketUpdate(nine, { status: '卡住', reason: '等使用者\n確認', progress: 'asked about the API' })
+  let t = ops.ticketGet(nine)
+  assert.deepEqual([t.status, t.reason, t.progress], ['卡住', '等使用者 確認', 'asked about the API'])
+  assert.deepEqual(t.lessons.map(one => one.text), ['the build needs\ntwo passes'])
+  // The commander changes any of it.
+  ops.ticketUpdate(me, { id: 'T-1', title: 'Build the thing', related: ['T-2', 'junk'] })
+  t = tickets.get('T-1')
+  assert.deepEqual([t.title, t.related, t.worker], ['Build the thing', ['T-2'], herdrId])
+  assert.equal(ops.ticketList(me, { query: 'thing' }).tickets.map(one => one.id).join(), 'T-1')
+  assert.deepEqual(ops.ticketList(me, { status: '卡住' }).tickets.map(one => one.id), ['T-1'])
+})
+
+test('closing a worker whose ticket is 待確認 makes it 完成; otherwise the ticket stays as it is, free for the next worker', async () => {
+  const { herdrId, jobId } = await crossWorker()
+  ops.sendTake(me)
+  await ops.turnEnd(nine, answered('Built: 3 files changed.', { prompt_at: Date.now() }))
+  assert.match(tickets.get('T-1').log.at(-1).text, /^回報：Built: 3 files changed\.$/)
+  assert.match(readFileSync(join(dir, 'work', 'tickets', 'T-1.log.jsonl'), 'utf8'), /"type":"answer".*Built: 3 files changed/)
+  ops.ticketUpdate(nine, { status: '待確認', progress: 'all built and tested' })
+  await ops.stop(me, { target: herdrId })
+  const t = tickets.get('T-1')
+  assert.deepEqual([t.status, t.worker], ['完成', ''])
+  assert.match(t.log.at(-1).text, /待確認 → 完成/)
+  assert.equal(new Store('wA').getJob(jobId).status, 'completed')
+})
+
+test('ticket: T-n continues a ticket: a closed one reopens with the new task added; one with a live worker or no such ticket is refused before anything is recorded', async () => {
+  const { herdrId } = await crossWorker({ task: 'build it' })
+  const before = new Store('wA').listWorkers().length
+  await assert.rejects(ops.workerNew(me, { kind: 'claude', cwd: dir, task: 'ticket: T-1\nmore' }), /already has a live worker/)
+  await assert.rejects(ops.workerNew(me, { kind: 'claude', cwd: dir, task: 'x', ticket: 'T-9' }), /no ticket T-9/)
+  assert.equal(new Store('wA').listWorkers().length, before, 'no worker recorded')
+  assert.equal(tickets.list().length, 1, 'no ticket made')
+  ops.ticketUpdate(nine, { status: '待確認', progress: 'done' })
+  await ops.stop(me, { target: herdrId })
+  const again = await ops.workerNew(me, { kind: 'claude', cwd: dir, task: 'ticket: T-1\nfix the edge case' })
+  assert.equal(again.ticket, 'T-1')
+  assert.equal(again.job.body, 'fix the edge case', 'the ticket line is not part of the task')
+  const t = tickets.get('T-1')
+  assert.deepEqual([t.status, t.worker], ['進行中', again.worker.herdr_id])
+  assert.match(t.task, /^build it\n\n（\d{4}-\d\d-\d\d \d\d:\d\d 重新開啟）\nfix the edge case$/)
+})
+
+test('a ticket whose worker died without TaskStop (its pane is gone) can be continued', async () => {
+  await crossWorker()
+  arrange({ agents: AGENTS })
+  const again = await ops.workerNew(me, { kind: 'claude', cwd: dir, task: 'x', ticket: 't-1' })
+  assert.equal(again.ticket, 'T-1')
+  assert.deepEqual(tickets.get('T-1').log.map(one => one.text.split('：')[0]), ['開單', '派工（' + new Store('wA').listJobs().at(-1).job_id + '）', '接續', '派工（' + again.job.job_id + '）'])
+})
+
+test('Codex workers get no ticket; a launcher\'s worker names its launcher and parameter values as the role', async () => {
+  new Store('wA').setLease({ pane_id: 'wA:p1', kind: 'claude' })
+  const codex = await ops.workerNew(me, { kind: 'codex', cwd: dir, task: 'ticket: T-1\nreview it' })
+  assert.deepEqual([codex.ticket, codex.worker.ticket, codex.job.body], [null, null, 'ticket: T-1\nreview it'])
+  registry({ pool: POOL })
+  const pooled = await ops.workerNew(me, { cwd: dir, task: 'build it', launcher: 'pool', params: { profile: 'h5-slot' }, description: 'H5 build' })
+  const t = tickets.get(pooled.ticket)
+  assert.deepEqual([t.role, t.title], ['pool/h5-slot', 'H5 build'])
 })

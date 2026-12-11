@@ -26,6 +26,7 @@ import {
   ROLE_TEXT,
   SPAWN_ROLES,
   SPAWN_TOOL,
+  TICKET_TOOLS,
   WRITE_TOOLS,
   WAKEUP_ID,
   agentLine,
@@ -42,6 +43,7 @@ import {
   inFlightAt,
   isMemoryPath,
   isRuntimePath,
+  isTicketPath,
   memoryBesideClaudeMd,
   launchTypes,
   noticeText,
@@ -56,6 +58,7 @@ import {
   toRows,
   toWorkers,
   transitions,
+  workDirOf,
 } from './pure'
 import type { Delivery, InFlight, LaunchType, Launcher, Options, RawAgent, RawJob, RawWorker, RelayNotice, RouteReply, Snapshot } from './pure'
 
@@ -103,6 +106,7 @@ let failures = 0
 let seeded = false
 const lastNotified = new Map<string, number>()
 let toolRegistered = false
+let ticketToolsRegistered = false
 let desired: 'working' | 'idle' | 'blocked' | null = null
 let reported: 'working' | 'idle' | 'blocked' | null = null
 let sending = false
@@ -295,15 +299,19 @@ function startWorker($: EngineInterface, herdrId: string): void {
   })
 }
 
-type NewWorker = { worker: RawWorker & { output_file: string }; job: { job_id: string } }
+type NewWorker = { worker: RawWorker & { output_file: string }; job: { job_id: string }; ticket?: string | null }
 
 function launchedContext(out: NewWorker): string {
   const id = out.worker.herdr_id
   const answers = out.worker.worker_kind === 'claude'
     ? `Its task, and whatever you SendMessage to ${id} later, reach it by Claude's cross-session messages. Its final reply when it finishes, or a message it sends along the way, comes back to you the same way (a cross-session message from it). You are also told if it stops without a result, or if a message cannot be delivered.`
     : 'You are told when it completes, with the result file to Read, or if it cannot start.'
+  const ticket = out.ticket
+    ? `It works on ticket ${out.ticket} (its messages carry the id, and it keeps the ticket's progress, decisions and lessons): ticket_get ${out.ticket} shows where it stands; a later worker continues the same ticket when its task starts with the line \`ticket: ${out.ticket}\`.`
+    : ''
   return [
     `herdr: ${id} runs as a herdr worker in its own visible pane (a separate session, not an in-process subagent); the pane opens in the background, up to ~90 s.`,
+    ...(ticket ? [ticket] : []),
     `Its outputFile is a short Markdown log the herdr bridge keeps (the task, every message both ways, and the worker's latest screen on each Read): Read it whenever you like, whatever the line above says about the file.`,
     `${answers} SendMessage to ${id} gives it more on the same job; TaskStop ends it and closes its pane.`,
   ].join('\n')
@@ -684,6 +692,16 @@ async function registerSpawnTool($: EngineInterface, role: Role): Promise<void> 
   }
 }
 
+/** The ticket tools, in every herdr pane (the bridge decides who may change what). */
+async function registerTicketTools($: EngineInterface): Promise<void> {
+  if (options.takeover && !ticketToolsRegistered) {
+    for (const tool of TICKET_TOOLS) {
+      await $.tool.register({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })
+    }
+    ticketToolsRegistered = true
+  }
+}
+
 async function enterCommander($: EngineInterface): Promise<string> {
   const g = await gateOf($)
   if (!g.inHerdr) {
@@ -751,6 +769,7 @@ async function choose($: EngineInterface, paneId: string): Promise<void> {
 export const register: Register = (on, rawOptions) => {
   options = readOptions(rawOptions)
   toolRegistered = false
+  ticketToolsRegistered = false
   launchers = []
   launchTypeOf.clear()
   briefedRole = null
@@ -774,6 +793,7 @@ export const register: Register = (on, rawOptions) => {
         description: typeof args.name === 'string' ? args.name : undefined,
         launcher,
         params: launcher ? args.params : undefined,
+        ticket: typeof args.ticket === 'string' && args.ticket !== '' ? args.ticket : undefined,
         // A launcher's worker is a different setup, so this session's own folder is fine for it.
         forbid_cwd: launcher ? undefined : await $.session.cwd(),
         from_session: await $.session.id(),
@@ -781,10 +801,26 @@ export const register: Register = (on, rawOptions) => {
       })
       startWorker($, out.worker.herdr_id)
       await ensurePolling($)
-      const result = { agentId: out.worker.herdr_id, outputFile: out.worker.output_file, cwd: out.worker.cwd, job_id: out.job.job_id, status: 'starting' }
+      const result = { agentId: out.worker.herdr_id, outputFile: out.worker.output_file, cwd: out.worker.cwd, job_id: out.job.job_id, ticket: out.ticket ?? null, status: 'starting' }
       return { result: JSON.stringify(result, null, 2), context: [launchedContext(out)] }
     } catch (error) {
       return { deny: errorText(error) }
+    }
+  })
+
+  // The ticket tools: the bridge's ticket-get / ticket-list / ticket-update for this pane.
+  on('tool.call', { tool: /^mcp__herdr-commander__ticket_(get|list|update)$/ }, async ($, e) => {
+    const spec = TICKET_TOOLS.find(one => `mcp__herdr-commander__${one.name}` === String(e.tool))
+    if (!spec) {
+      return { deny: 'herdr: unknown ticket tool' }
+    }
+    const { tool: _tool, tool_use_id: _id, agentId: _agent, ...args } = e as unknown as Record<string, unknown>
+    try {
+      // Text goes on stdin: no command-line length limit, no quoting.
+      const out = await bridge($, spec.command, {}, false, 30000, args)
+      return { result: JSON.stringify(out, null, 2) }
+    } catch (error) {
+      return { deny: `herdr: ${errorText(error)}` }
     }
   })
 
@@ -814,6 +850,7 @@ export const register: Register = (on, rawOptions) => {
     })
 
     await registerSpawnTool($, role)
+    await registerTicketTools($)
     if (options.takeover && role !== 'worker') {
       for (const spec of AGENT_SPECS) {
         if (paneHost === 'hc' && spec.name === 'codex-worker') {
@@ -997,10 +1034,19 @@ export const register: Register = (on, rawOptions) => {
   // PushNotification gets its herdr side. Registered first: the outer hook.
   on('tool.call', async ($, e, next) => {
     const g = await gateOf($)
+    const tool = String(e.tool)
+    if ((WRITE_TOOLS as readonly string[]).includes(tool)) {
+      const input = e as unknown as { file_path?: unknown; notebook_path?: unknown }
+      const file = typeof input.file_path === 'string' ? input.file_path
+        : typeof input.notebook_path === 'string' ? input.notebook_path : ''
+      const workDir = workDirOf({ workDir: await $.env.get('AGENT_WORK_DIR'), home: (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME')) })
+      if (file !== '' && isTicketPath(file, workDir)) {
+        return { deny: 'herdr-commander: ticket files are changed only through ticket_update (progress, decision, lesson, status), so their format stays whole.' }
+      }
+    }
     if (!g.inHerdr) {
       return next(e)
     }
-    const tool = String(e.tool)
     if (g.role === 'commander' && (WRITE_TOOLS as readonly string[]).includes(tool)) {
       const input = e as unknown as { file_path?: unknown; notebook_path?: unknown }
       const file = typeof input.file_path === 'string' ? input.file_path

@@ -8,6 +8,7 @@ import { AGENTS, HERDR_ENV, PANE, SESSION, command, conversations, fromBase64, t
 const COMPOSE_INPUT = { model: 'claude-test', promptModel: 'claude-test', surfaces: ['terminal' as const], tools: [], outputStyle: null, traits: [] }
 const COMPOSED = { sections: [{ id: 'intro', text: 'base prompt', scope: 'shared' as const }] }
 const NATIVE = { result: 'native' }
+const TICKET_TOOL_NAMES = ['ticket_get', 'ticket_list', 'ticket_update']
 const TAKEOVER_OFF = { takeover: false }
 
 const WORKER = { herdr_id: 'herdr-agent-wA-abc123', worker_kind: 'claude', name: 'impl', agent_name: null, pane_id: null, status: 'starting', cwd: 'D:\\work', output_file: 'C:/rt/wA/out/herdr-agent-wA-abc123.md', job: null, queued: 0 }
@@ -61,7 +62,7 @@ describe('inside the herdr app (herdr-core)', () => {
     await $.session.start(SESSION)
 
     expect(world.commands).toEqual(['commander'])
-    expect(world.tools).toEqual(['herdr_worker_spawn'])
+    expect(world.tools).toEqual(['herdr_worker_spawn', ...TICKET_TOOL_NAMES])
     expect(world.agentTypes).toEqual(['claude-worker'])
     expect(world.bridge.filter(call => call.command === 'whereami')).toHaveLength(1)
     await $.command.run(command('commander'))
@@ -133,7 +134,7 @@ describe('inside herdr', () => {
     await $.session.start(SESSION)
 
     expect(world.commands).toEqual(['commander'])
-    expect(world.tools).toEqual(['herdr_worker_spawn'])
+    expect(world.tools).toEqual(['herdr_worker_spawn', ...TICKET_TOOL_NAMES])
     expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker'])
     const sections = (await $.prompt.compose(COMPOSE_INPUT)).sections
     expect(sections.map(section => section.id)).toEqual(['intro', 'herdr-commander:env'])
@@ -147,7 +148,7 @@ describe('inside herdr', () => {
     await $.session.start(SESSION)
 
     expect(world.commands).toEqual([])
-    expect(world.tools).toEqual([])
+    expect(world.tools).toEqual(TICKET_TOOL_NAMES)
     expect(world.agentTypes).toEqual([])
     const env = (await $.prompt.compose(COMPOSE_INPUT)).sections.find(section => section.id === 'herdr-commander:env')
     expect(env?.text).toContain('WORKER')
@@ -1150,5 +1151,68 @@ describe('launchers', () => {
     await $.session.start(SESSION)
     await clock.advance(10)
     expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker'])
+  })
+})
+
+describe('tickets', () => {
+  test('the ticket tools reach the bridge with their arguments on stdin; a refusal reaches the model', async ($, on) => {
+    const world = worldOf(on, { ...HERDR_ENV, HERDR_COMMANDER_ROLE: 'worker' })
+    mock.clock(on)
+    world.replies['ticket-update'] = { id: 'T-3', status: '待確認', changed: ['進度', '狀態 → 待確認'] }
+    await $.session.start(SESSION)
+    const progress = `done; next:\n${'長'.repeat(40000)}`
+    const ran = await $.tool.call({ tool: 'mcp__herdr-commander__ticket_update', tool_use_id: 'u1', progress, status: '待確認' } as never)
+    expect(JSON.parse(String(ran.result))).toEqual({ id: 'T-3', status: '待確認', changed: ['進度', '狀態 → 待確認'] })
+    const call = world.bridge.find(one => one.command === 'ticket-update')
+    expect(call?.args).toEqual({ progress, status: '待確認' })
+    expect(call?.stdin.sort()).toEqual(['progress', 'status'])
+    expect(call?.flags).toContain('worker')
+    world.failures['ticket-get'] = { code: 'no_ticket', message: 'no ticket T-9' }
+    expect((await $.tool.call({ tool: 'mcp__herdr-commander__ticket_get', tool_use_id: 'u2', id: 'T-9' } as never)).deny).toBe('herdr: no_ticket: no ticket T-9')
+  })
+
+  test('a ticket file is never written directly, in any session; the rest of the work folder is', async ($, on) => {
+    const world = worldOf(on, { USERPROFILE: 'C:\\Users\\me' })
+    mock.clock(on)
+    on('tool.call', () => NATIVE as never)
+    await $.session.start(SESSION)
+    for (const call of [
+      { tool: 'Edit', file_path: 'C:\\Users\\me\\.agent-work\\tickets\\T-1.md', old_string: 'a', new_string: 'b' },
+      { tool: 'Write', file_path: 'c:/users/me/.agent-work/tickets/T-1.md', content: 'x' },
+    ]) {
+      expect((await $.tool.call(call as never)).deny).toContain('only through ticket_update')
+    }
+    expect((await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.agent-work\\consolidation\\2026-12-11-x.md', content: 'x' } as never)).result).toBe('native')
+    expect((await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.agent-work\\tickets\\..\\notes.md', content: 'x' } as never)).result).toBe('native')
+    expect(world.bridge).toEqual([])
+  })
+
+  test('AGENT_WORK_DIR moves the guarded folder', async ($, on) => {
+    worldOf(on, { USERPROFILE: 'C:\\Users\\me', AGENT_WORK_DIR: 'E:\\work' })
+    mock.clock(on)
+    on('tool.call', () => NATIVE as never)
+    await $.session.start(SESSION)
+    expect((await $.tool.call({ tool: 'Write', file_path: 'E:\\work\\tickets\\T-2.md', content: 'x' } as never)).deny).toContain('only through ticket_update')
+    expect((await $.tool.call({ tool: 'Write', file_path: 'C:\\Users\\me\\.agent-work\\tickets\\T-2.md', content: 'x' } as never)).result).toBe('native')
+  })
+
+  test('a started worker\'s ticket is named to the commander; herdr_worker_spawn passes the ticket to continue', async ($, on) => {
+    const world = worldOf(on, HERDR_ENV)
+    mock.clock(on)
+    world.replies['worker-new'] = { ...NEW_WORKER, ticket: 'T-7' }
+    on('tool.call', () => NATIVE as never)
+    await $.session.start(SESSION)
+    const ran = await $.tool.call(CALLS.agent as never)
+    expect((ran.context ?? []).join('\n')).toContain('It works on ticket T-7')
+    expect((ran.context ?? []).join('\n')).toContain('`ticket: T-7`')
+    const spawned = await $.tool.call({ tool: 'mcp__herdr-commander__herdr_worker_spawn', cwd: 'D:\\other', task: 'more', ticket: 'T-7' } as never)
+    expect(JSON.parse(String(spawned.result)).ticket).toBe('T-7')
+    expect(world.bridge.filter(call => call.command === 'worker-new').at(-1)?.args).toMatchObject({ ticket: 'T-7', task: 'more' })
+  })
+
+  test('a notice names the worker\'s ticket', () => {
+    const worker: WorkerRow = { herdrId: 'herdr-agent-wA-abc123', kind: 'claude', name: 'impl', agentName: null, paneId: 'wA:p9', status: 'running', cwd: 'D:\\w', outputFile: 'C:/rt/out.md', note: '', jobId: 'job-1', queued: 0, ticket: 'T-3' }
+    const job: JobRow = { jobId: 'job-1', from: 'wA:p1', to: 'wA:p9', worker: worker.herdrId, kind: 'task', status: 'completed', summary: 'x', body: 'x', resultPath: 'r.md', messages: [{ seq: 1, from: 'worker', text: 'done' }], events: [] }
+    expect(eventText(job, { seq: 2, type: 'completed', at: 't', via: 'answer', message_seq: 1 }, [worker], 'wA:p1')).toStartWith('herdr worker herdr-agent-wA-abc123 "impl" (pane wA:p9, ticket T-3) finished job job-1.')
   })
 })

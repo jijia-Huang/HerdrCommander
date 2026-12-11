@@ -42,6 +42,9 @@ export const COMMANDS = {
   metadata: { run: ops.metadata },
   notify: { run: ops.notify },
   'codex-args': { run: (ctx, args) => ({ args: ops.codexArgs(args) }) },
+  'ticket-get': { run: ops.ticketGet },
+  'ticket-list': { run: ops.ticketList },
+  'ticket-update': { run: ops.ticketUpdate },
 }
 
 /** MCP tools (Codex side). `roles` lists who sees each tool. */

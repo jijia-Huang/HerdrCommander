@@ -77,6 +77,8 @@ export type WorkerRow = {
   note: string
   jobId: string | null
   queued: number
+  /** Its ticket (T-n); absent in rows stored before tickets. */
+  ticket?: string | null
 }
 
 export type Preview = { paneId: string; text: string; at: number }

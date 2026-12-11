@@ -111,6 +111,17 @@ Codex 端不變：Codex commander／worker 照舊用 `bridge/mcp.mjs` 的 MCP �
 
 格式、範例、除錯方式，以及「幫新插件接上 herdr」的步驟，都在 **[docs/launchers.md](docs/launchers.md)**。
 
+### 工作單（開發中，feat/tickets）
+
+每個 Claude worker 都在一張工作單上做事。工作單是一個 Markdown 檔，活得比 session、worker、herdr space 都久。設計與還沒做的部分見 **[docs/tickets.md](docs/tickets.md)**。
+
+- **自動開單**：commander 用法不變；開新 Claude worker 時插件自動開一張單（`T-<n>`），開 worker 的結果和之後的通知都會附上單號。Codex worker 目前沒有工作單。
+- **接續同一張單**：任務第一行寫 `ticket: T-12`（`herdr_worker_spawn` 用 `ticket` 欄位）。已結束的單會重新開啟；單上還有活著的 worker 時會被拒絕，改用 SendMessage。
+- **單號跟著訊息走**：worker 收到的第一則訊息會說明這張單和工具的用法，之後每一則都以 `[T-12]` 開頭。
+- **工具**：每個 herdr pane 都有 `ticket_get`、`ticket_list`、`ticket_update`。worker 可以讀所有單，但只能改自己的那張：進度、決定、經驗，狀態只能設成進行中、卡住或待確認。改成卡住或待確認時必須同時寫進度。worker 被關掉時，若單是「待確認」，會自動改成「完成」。
+- **CLI**：`node bridge/cli.mjs ticket-get|ticket-list|ticket-update`。在 PowerShell 裡請把 JSON 從 stdin 傳入，並加上 `--args-stdin`。
+- **存放位置**：`%USERPROFILE%\.agent-work\tickets\`（可用 `AGENT_WORK_DIR` 改到別處）。工作單檔案不能直接用 Write、Edit 修改，只能透過 `ticket_update`。
+
 ### 換對話（`/resume`、`/clear`）之後照樣在 herdr 裡（0.2.3 起）
 
 mod 的狀態（`$.state`）是跟著對話走的，而 `session.start` 每個程序只在啟動時跑一次。所以「程序先啟動、再切到別的對話」時（先開 `claude` 再 `/resume`、不帶 id 的 `claude --resume` 選單、`/clear`），新對話的狀態是空的。0.2.2 以前這時會一直以為「不在 herdr 裡」，Agent、SendMessage、ListAgents、`/commander` 全部無聲地退回原生。
