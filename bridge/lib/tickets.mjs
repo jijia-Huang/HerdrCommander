@@ -6,7 +6,7 @@
 //   id: T-12
 //   title: ...
 //   folder: D:\proj
-//   role: skillpool/web
+//   role: mylauncher/web
 //   status: 進行中
 //   reason:                      (why it is 卡住)
 //   worker: herdr-agent-...      (the worker on it now, or empty)
@@ -448,7 +448,7 @@ function batchPath(batch) {
 export function consolidateBegin({ role } = {}) {
   const want = oneLine(role)
   if (want === '') {
-    throw new BridgeError('bad_args', 'role is required (a ticket\'s role, as launcher/values: skillpool/web)')
+    throw new BridgeError('bad_args', 'role is required (a ticket\'s role, as launcher/values: mylauncher/web)')
   }
   ensure()
   const begun = stamp()

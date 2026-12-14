@@ -62,6 +62,11 @@
 
 這段寫在 profile 自己的設定文字裡。SkillPool 的程式不需要知道工作單：
 
+- **新的 profile**：放進使用者自訂的預設 CLAUDE.md（SkillPool 0.4.4 起，`skillpool template` 看位置，`skillpool save <草稿.md> --template` 存），之後 `skillpool new` 建的 profile 都會有。要放在「## 跨專案記憶」上面。
+- **既有的 profile**：照 SkillPool 改規則區的方式，`skillpool save <草稿.md> --name <profile>`，先看 diff 再 `--force`。
+
+內容：
+
 ```markdown
 ## 工作單
 - 做過的事記在工作單（`%USERPROFILE%\.agent-work\tickets\T-<n>.md`）。想知道某件事以前怎麼做、做到哪，用 ticket_list 查（可依資料夾、職位、關鍵字），再用 ticket_get 看內容。
