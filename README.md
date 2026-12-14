@@ -81,8 +81,9 @@ worker 怎麼知道怎麼交件：mod 把說明附在 worker 收到的每則訊�
 job 怎麼算完成（0.2.2 起，照原生背景子代理）：**Claude worker 一輪正常結束時的最後一則回覆就是結果。** worker 自己的 mod 在主迴圈一輪結束時，把引擎給的 `reason`、`isAborted` 和最後回覆 `answer` 交給 bridge（answer 走 stdin，不經命令列，所以超過 Windows 命令列 32,767 字的回覆也完整）。bridge 只看這些和自己的紀錄：
 - 這個 pane 有開著的 job，而且這一輪有收到這個 job 最新的那次送達（看這一輪的開始時間，或這一輪中途收到的最後一則 prompt 的時間，不早於送達時間；「中途收到」這種情況沒有實機測過）：
   - `reason` 是 `answer`、沒被中斷、回覆不是空的 → 回覆記成 worker 的訊息、寫進結果檔，job 完成（`completed_via: answer`），只產生一筆 `completed` 事件。派工者只收到**一則**通知，裡面直接附上回覆（跟原生背景子代理一樣；超過 6,000 字截斷，指向輸出檔），再加上「SendMessage 給它接續同一個 job；TaskStop 關掉它的 pane」。
-- 還有待寄的訊息（`pending`）、或這個 job 的訊息根本沒送到過 worker（送不到且撤回）→ 這一輪不算這個 job，什麼都不做。
-  - 被中斷、refusal、error、回覆是空的 → 不完成；派工者只收到一次「停下來了，但沒有交出結果」（事件 `stopped_without_answer`）。
+- 這個 job 的訊息根本沒送到過 worker（送不到且撤回）→ 這一輪不算這個 job，什麼都不做。
+- 這一輪有正常回覆，但派工者又送了新訊息、還在路上（待寄 `pending`、送出中而且有還沒送到的，或讀完 job 之後又送達了一次）→ 不完成：回覆照樣轉給派工者（當成中途回報，事件 `message`），job 留著等新訊息。寫回之前會重新讀一次 job，所以 worker 結束這一輪的同一瞬間送出的訊息不會被蓋掉（2026-12-14 壓力測試時，T-4 有一則就是這樣不見的）。
+  - 被中斷、refusal、error、回覆是空的 → 不完成（有待寄的新訊息時不提醒，worker 接著就會收到它）；派工者只收到一次「停下來了，但沒有交出結果」（事件 `stopped_without_answer`）。
 - 沒有開著的 job（job 已完成，或使用者自己在 worker 的 pane 打字）→ 什麼都不做，不轉給 commander。
 
 worker 中途用 SendMessage 傳給 main 的訊息照樣立刻轉給派工者（一則「傳了訊息」通知），但不算交件；那一輪結束時仍用最後一則回覆完成。之前（0.2.1）要「傳過 SendMessage＋停下來」才算完成，每次交件派工者都會收到兩則通知（先「傳了訊息」，3～25 秒後「完成了」），第二則沒有新資訊卻讓 commander 多跑一輪；而且我們接管的是 Agent 工具，照原生背景子代理的做法比較一致，所以改掉。
@@ -116,7 +117,7 @@ Codex 端不變：Codex commander／worker 照舊用 `bridge/mcp.mjs` 的 MCP �
 每個 herdr worker（Claude 和 Codex 都算）都在一張工作單上做事。工作單是一個 Markdown 檔，活得比 session、worker、herdr space 都久。設計見 **[docs/tickets.md](docs/tickets.md)**，排程整理見 **[docs/consolidation.md](docs/consolidation.md)**。
 
 - **自動開單**：commander 用法不變。開新 worker 時，插件自動開一張單（`T-<n>`）；開 worker 的結果和之後的通知都會附上單號。
-- **接續同一張單**：任務第一行寫 `ticket: T-12`（`herdr_worker_spawn` 用 `ticket` 欄位）。已結束的單會重新開啟；單上還有活著的 worker 時會被拒絕，請改用 SendMessage。
+- **接續同一張單**：任務第一行寫 `ticket: T-12`（`herdr_worker_spawn` 用 `ticket` 欄位）。已結束的單會重新開啟；單上還有活著的 worker 時會被拒絕，請改用 SendMessage。接手的 worker 在別的資料夾時，單的資料夾會跟著改，紀錄寫一筆「資料夾 A → B」。
 - **單號跟著訊息走**：worker 收到的第一則訊息說明這張單和工具的用法，之後每一則都以 `[T-12]` 開頭。
 - **工具**：每個 herdr pane 都有 `ticket_get`、`ticket_list`、`ticket_update`；Codex 透過 bridge 的 MCP 伺服器使用。
   - worker 可以讀所有單，但只能改自己那張：進度、決定、經驗，狀態只能設成進行中、卡住或待確認。改成卡住或待確認時必須同時寫進度。

@@ -25,6 +25,7 @@
 - 派工可以**選擇性**帶 `ticket: T-xxx`，接續同一張單（例如前一個 worker 掛了，重開一個接著做）。Agent 工具不能加參數，所以寫在任務的**第一行** `ticket: T-12`（插件會拿掉這行再交給 worker）；`herdr_worker_spawn` 用 `ticket` 欄位。規則：
   - 同一張單**同時只能有一個 worker**。指定的單已經有活著的 worker → 拒絕，提示改用 SendMessage。
   - 指定**已結束**的單 → 重新開啟（狀態回到「進行中」，紀錄寫一筆「重新開啟」），跟現在 `keepResult` 重開 job 的做法一致。
+  - 接手的 worker 開在**別的資料夾** → 單的資料夾改成新的，紀錄那筆「接續／重新開啟」後面加上「資料夾 A → B」。單的資料夾代表工作現在在哪裡做，`ticket_list` 依資料夾查才查得到。
   - 單號**不存在** → 報錯，不自動開新單。
 - 開 worker 的結果、worker 的回報通知都附上單號，commander 不用另外查。
 - 一張單可以對應多個 job（每次派工、每次 SendMessage 都是一個 job）；單活得比 job、session、herdr space 都久。
@@ -265,6 +266,6 @@ consolidated: 2026-12-10 23:00          # 排程最後一次整理它的時間
 
 ### 已知缺口
 
-1. 使用者直接在 worker 的 pane 裡打字的訊息，不會加上 `[T-n]`，也不會寫進紀錄。commander 用原生 SendMessage 直接回覆時，會寫進紀錄，但同樣不會加上單號。
+1. 使用者直接在 worker 的 pane 裡打字的訊息，不會加上 `[T-n]`，也不會寫進紀錄。commander 用原生 SendMessage 直接回覆時，會寫進紀錄（只留訊息本身，拿掉 `<cross-session-message …>` 外框和引擎加的附註），但同樣不會加上單號。
 2. 還沒有實機跑過：目前用的是已安裝的 0.5.1。
 3. 第 10 節第 1、4 項還沒談。

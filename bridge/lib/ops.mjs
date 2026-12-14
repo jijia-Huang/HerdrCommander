@@ -697,6 +697,20 @@ export function workerSession(ctx, { session_id: sessionId } = {}) {
 }
 
 /**
+ * The words of a Claude cross-session message, without the envelope the engine
+ * wraps them in (`<cross-session-message from=…>`, and the note it adds when
+ * the sending session handled others' content): what the job and ticket keep.
+ */
+export function peerBody(text) {
+  const m = /^\s*<cross-session-message\b[^>]*>([\s\S]*?)<\/cross-session-message>\s*$/.exec(text)
+  if (!m) {
+    return text
+  }
+  const body = m[1].replace(/<artifact-content-authored-by-others\s*\/>[\s\S]*$/, '').trim()
+  return body === '' ? text : body
+}
+
+/**
  * A message another session's model sent this Claude worker by Claude's own
  * cross-session messages, past the bridge (the sender answered a notice's
  * `from=` address itself). The worker's mod reports it as it arrives, with
@@ -725,6 +739,7 @@ export function peerMessage(ctx, { text, received_at: receivedAt, from_session: 
   }
   const held = open ?? { store: last.store, job: { ...keepResult(last.store, last.job), status: 'sent', outbox: null } }
   const at = Number.isFinite(Number(receivedAt)) ? new Date(Number(receivedAt)).toISOString() : now()
+  text = peerBody(text)
   let job = withMessage(held.job, 'sender', text)
   job = {
     ...job,
@@ -1041,7 +1056,7 @@ export async function turnEnd(ctx, { started_at: startedAt, prompt_at: promptAt,
   }
   const { store } = open
   let job = open.job
-  if (job.status === 'pending' || !job.delivered_at) {
+  if (!job.delivered_at) {
     return { job }
   }
   const at = typeof promptAt === 'number' ? promptAt : typeof startedAt === 'number' ? startedAt : null
@@ -1051,7 +1066,27 @@ export async function turnEnd(ctx, { started_at: startedAt, prompt_at: promptAt,
   }
   const text = typeof answer === 'string' ? answer : ''
   if (reason === 'answer' && aborted !== true && text.trim() !== '') {
-    job = withWorkerText(job, text)
+    // Build on the job as it is now, not as it was read above: a message the
+    // sender added since (another process) must not be written over. One that
+    // has not reached the worker yet means this answer is not the end of the
+    // job: it goes to the sender as a report along the way and the job stays
+    // open for that message.
+    const fresh = store.getJob(job.job_id)
+    if (!fresh || !OPEN_JOB.has(fresh.status)) {
+      return { job: fresh ?? job }
+    }
+    const onItsWay = fresh.status === 'pending'
+      || (fresh.status === 'sending' && undelivered(fresh).length > 0)
+      || String(fresh.delivered_at ?? '') > String(job.delivered_at ?? '')
+    if (onItsWay) {
+      job = withWorkerText(fresh, text)
+      job = withEvent(job, 'message', { message_seq: job.seq, ...relayMark(job) })
+      store.putJob(job)
+      ticketNote(job, `回報（又有新指示在路上，單繼續）：${preview(text, 160)}`, { type: 'answer', superseded: true, job_id: job.job_id, text })
+      writeWorkerOutput(job.worker)
+      return { job, superseded: true, notice: noticeOf(job, job.seq) }
+    }
+    job = withWorkerText(fresh, text)
     const pending = backgroundList(background)
     if (pending.length > 0) {
       // Every answer of a paused turn reaches the sender, with what is in flight
@@ -1066,6 +1101,10 @@ export async function turnEnd(ctx, { started_at: startedAt, prompt_at: promptAt,
     ticketNote(job, `回報：${preview(text, 200)}`, { type: 'answer', job_id: job.job_id, text })
     const event = job.events.findLast(one => one.type === 'completed')
     return { job, completed: true, notice: event ? noticeOf(job, event.seq) : undefined }
+  }
+  if (job.status === 'pending') {
+    // A newer message still waits to be sent: the worker gets it next, so a stop now says nothing.
+    return { job }
   }
   if (!(job.reminded_at && job.reminded_at >= job.delivered_at)) {
     job = withEvent({ ...job, reminded_at: now() }, 'stopped_without_answer', { reason: typeof reason === 'string' ? reason : 'unknown', ...relayMark(job) })
@@ -1510,7 +1549,7 @@ export async function workerNew(ctx, { kind = 'claude', name, cwd, task, model, 
   const herdrId = newHerdrId('agent', ws)
   const role = launch.launcher ? [launch.launcher, ...Object.values(launch.launch_params ?? {}).map(String).filter(Boolean)].join('/') : ''
   const ticketId = asked
-    ? takeTicket(asked, { herdrId, task })
+    ? takeTicket(asked, { herdrId, task, folder: dir })
     : softly(() => tickets.create({ title: description || name || '', folder: dir, role, worker: herdrId, task }).id)
   const worker = {
     herdr_id: herdrId,
@@ -1582,17 +1621,20 @@ async function checkTicket(id) {
 }
 
 /** Binds a checked ticket to a new worker: reopened when it was closed, the new task added under 任務. */
-function takeTicket(id, { herdrId, task }) {
+function takeTicket(id, { herdrId, task, folder }) {
   const at = tickets.stamp()
   tickets.change(id, t => {
     const reopen = tickets.CLOSED.has(t.status)
+    // The ticket's folder is where its work is done now: a worker that continues it elsewhere moves it.
+    const moved = typeof folder === 'string' && folder !== '' && !samePath(folder, t.folder ?? '')
     return {
       ...t,
       worker: herdrId,
+      folder: moved ? folder : t.folder,
       status: reopen ? '進行中' : t.status,
       reason: reopen ? '' : t.reason,
       task: `${t.task}\n\n（${at} ${reopen ? '重新開啟' : '接續'}）\n${task}`.trim(),
-      log: [...(t.log ?? []), { at, text: `${reopen ? '重新開啟' : '接續'}：${herdrId}` }],
+      log: [...(t.log ?? []), { at, text: `${reopen ? '重新開啟' : '接續'}：${herdrId}${moved ? `；資料夾 ${t.folder || '（無）'} → ${folder}` : ''}` }],
     }
   })
   return id

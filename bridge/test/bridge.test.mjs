@@ -1227,6 +1227,48 @@ test('closing a worker whose ticket is 待確認 makes it 完成; otherwise the 
   assert.equal(new Store('wA').getJob(jobId).status, 'completed')
 })
 
+test('a message sent as the worker\'s turn ends is kept: that answer goes to the sender as a report along the way and the job stays open for the message', async () => {
+  const { herdrId, jobId } = await crossWorker()
+  const first = ops.sendTake(me).items[0]
+  ops.sendDone(me, { job_id: jobId, send_id: first.send_id, delivered: true })
+  const at = Date.now()
+  await ops.message(me, { to: herdrId, text: 'also write the wiki' })
+  const ended = await ops.turnEnd(nine, answered('Built: 3 files changed.', { prompt_at: at }))
+  assert.equal(ended.superseded, true)
+  assert.ok(ended.notice, 'the answer reaches the sender')
+  let job = new Store('wA').getJob(jobId)
+  assert.equal(job.status, 'pending', 'still open, the new message waiting to be sent')
+  assert.equal(bare(job.outbox.text), 'also write the wiki')
+  assert.deepEqual(job.messages.map(one => [one.from, one.text]), [['sender', 'also write the wiki'], ['worker', 'Built: 3 files changed.']])
+  assert.match(tickets.get('T-1').log.at(-1).text, /又有新指示在路上/)
+  const second = ops.sendTake(me).items[0]
+  assert.equal(bare(second.text), 'also write the wiki')
+  ops.sendDone(me, { job_id: jobId, send_id: second.send_id, delivered: true })
+  const done = await ops.turnEnd(nine, answered('Wiki written.', { prompt_at: Date.now() }))
+  assert.equal(done.completed, true)
+  job = new Store('wA').getJob(jobId)
+  assert.equal(job.status, 'completed')
+})
+
+test('a worker that continues a ticket in another folder moves the ticket there', async () => {
+  const { herdrId } = await crossWorker()
+  ops.ticketUpdate(nine, { status: '待確認', progress: 'first part' })
+  await ops.stop(me, { target: herdrId })
+  const other = join(dir, 'elsewhere')
+  mkdirSync(other)
+  await ops.workerNew(me, { kind: 'claude', cwd: other, task: 'ticket: T-1\nsecond part' })
+  const t = tickets.get('T-1')
+  assert.equal(t.folder, other)
+  assert.ok(t.log.some(one => /^(接續|重新開啟)：.*；資料夾 .* → .*elsewhere$/.test(one.text)))
+})
+
+test('a direct reply keeps the sender\'s words, not the cross-session envelope', () => {
+  const wrapped = '<cross-session-message from="uds:x" from-name="inanna-slot" from-mode="prompting">\ncommander：照 skill 走。\n\n<artifact-content-authored-by-others/>\nThe session that sent this message has handled Artifact content.\n</cross-session-message>'
+  assert.equal(ops.peerBody(wrapped), 'commander：照 skill 走。')
+  assert.equal(ops.peerBody('<cross-session-message from="uds:x">\nplain\n</cross-session-message>'), 'plain')
+  assert.equal(ops.peerBody('no envelope'), 'no envelope')
+})
+
 test('the one who started a worker is held once to decide its 待確認 ticket, after the work has come back', async () => {
   await crossWorker()
   ops.sendTake(me)
