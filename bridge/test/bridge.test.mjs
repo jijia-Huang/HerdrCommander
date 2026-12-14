@@ -1227,6 +1227,23 @@ test('closing a worker whose ticket is 待確認 makes it 完成; otherwise the 
   assert.equal(new Store('wA').getJob(jobId).status, 'completed')
 })
 
+test('the one who started a worker is held once to decide its 待確認 ticket, after the work has come back', async () => {
+  await crossWorker()
+  ops.sendTake(me)
+  ops.ticketUpdate(nine, { status: '待確認', progress: 'all built and tested' })
+  assert.equal(ops.ticketDecisionReminder(me, {}).remind, false, 'its job is still open: the report has not come back')
+  await ops.turnEnd(nine, answered('Built: 3 files changed.', { prompt_at: Date.now() }))
+  const held = ops.ticketDecisionReminder(me, {})
+  assert.equal(held.remind, true)
+  assert.deepEqual(held.tickets, ['T-1'])
+  assert.match(held.reason, /T-1 is 待確認.*完成.*進行中 or 卡住/s)
+  assert.equal(ops.ticketDecisionReminder(me, { stop_hook_active: true }).remind, false, 'once')
+  assert.equal(ops.ticketDecisionReminder({ ...me, from: 'p-other' }, {}).remind, false, 'not who started it')
+  assert.equal(ops.ticketDecisionReminder({}, {}).remind, false, 'no pane')
+  ops.ticketUpdate(me, { id: 'T-1', status: '完成' })
+  assert.equal(ops.ticketDecisionReminder(me, {}).remind, false, 'decided')
+})
+
 test('ticket: T-n continues a ticket: a closed one reopens with the new task added; one with a live worker or no such ticket is refused before anything is recorded', async () => {
   const { herdrId } = await crossWorker({ task: 'build it' })
   const before = new Store('wA').listWorkers().length
@@ -1358,6 +1375,17 @@ test('the Stop hook script prints a block only for such a worker, and nothing on
   assert.equal(JSON.parse(held.out).decision, 'block')
   assert.deepEqual(await run(input, { HERDR_COMMANDER_ROLE: '' }), { code: 0, out: '' }, 'not a worker pane')
   assert.deepEqual(await run('{ not json', { HERDR_COMMANDER_ROLE: 'worker' }), { code: 0, out: '' })
+  // The one who started it: held once its 待確認 work has come back.
+  const mine = { HERDR_COMMANDER_ROLE: '', HERDR_PANE_ID: me.from }
+  const stop = JSON.stringify({ stop_hook_active: false })
+  assert.deepEqual(await run(stop, mine), { code: 0, out: '' }, 'nothing to decide yet')
+  ops.sendTake(me)
+  ops.ticketUpdate(nine, { status: '待確認', progress: 'done' })
+  await ops.turnEnd(nine, answered('Done.', { prompt_at: Date.now() }))
+  const decide = await run(stop, mine)
+  assert.equal(JSON.parse(decide.out).decision, 'block')
+  assert.match(JSON.parse(decide.out).reason, /T-1 is 待確認/)
+  assert.deepEqual(await run(stop, { ...mine, HERDR_PANE_ID: 'wA:p9' }), { code: 0, out: '' }, 'another pane')
 })
 
 test('consolidation takes each role\'s new lessons, and a closed ticket\'s decisions, once; done marks them and commits the work folder', () => {

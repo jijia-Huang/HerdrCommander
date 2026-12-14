@@ -121,6 +121,7 @@ Codex 端不變：Codex commander／worker 照舊用 `bridge/mcp.mjs` 的 MCP �
 - **工具**：每個 herdr pane 都有 `ticket_get`、`ticket_list`、`ticket_update`；Codex 透過 bridge 的 MCP 伺服器使用。
   - worker 可以讀所有單，但只能改自己那張：進度、決定、經驗，狀態只能設成進行中、卡住或待確認。改成卡住或待確認時必須同時寫進度。
   - 單上會顯示目前的活動狀態：工作中、等背景工作、等指示、沒有 worker。
+- **由 commander 結單**：commander 檢查過 worker 交回的結果、做完交代的後續（例如編版、改 BUG 狀態），就自己把單改成「完成」，不用問使用者；沒做完就改回「進行中」或「卡住」。有 Stop hook 保底：自己開的 worker 的單是「待確認」、結果也交回了，這一輪結束前會被擋一次，請它決定。
 - **狀態自動調整**：
   - 收到新指示時，「待確認」或「卡住」的單會自動改回「進行中」。
   - worker 被關掉時，「待確認」會改成「完成」。

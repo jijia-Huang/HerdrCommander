@@ -1811,6 +1811,41 @@ export function ticketReminder(ctx, { session_id: sessionId, transcript_path: tr
 }
 
 /**
+ * The Stop hook for whoever gave the work (docs/tickets.md §6): a ticket set 待確認
+ * by a worker this pane started, whose work has come back (no job to it still
+ * open), is the dispatcher's to decide. Its turn is held once to set 完成, or
+ * 進行中 / 卡住 when it is not done, so no ticket waits on 待確認 for someone to remember it.
+ */
+export function ticketDecisionReminder(ctx, { stop_hook_active: active } = {}) {
+  if (active === true) {
+    return { remind: false, why: 'held once already' }
+  }
+  if (!ctx.from) {
+    return { remind: false, why: 'no pane' }
+  }
+  const waiting = []
+  for (const row of softly(() => tickets.list({ status: '待確認', limit: 200 })) ?? []) {
+    const hit = row.worker ? findWorkerById(row.worker) : null
+    if (!hit || hit.worker.owner !== ctx.from) {
+      continue
+    }
+    const open = hit.store.listJobs().some(job => job.worker === row.worker && ACTIVE_JOB.has(job.status))
+    if (!open) {
+      waiting.push(row.id)
+    }
+  }
+  if (waiting.length === 0) {
+    return { remind: false, why: 'nothing to decide' }
+  }
+  const ids = waiting.join(', ')
+  return {
+    remind: true,
+    tickets: waiting,
+    reason: `Before this turn ends: ${ids} ${waiting.length > 1 ? 'are' : 'is'} 待確認 — a worker you started says its work is done, and the ticket's status is yours to decide, without asking the person. Check what it handed in (and do the follow-up you were asked for), then call ticket_update (mcp__herdr-commander__ticket_update) with id and status: 完成 when it is done; 進行中 or 卡住 (with a reason) when it is not. Then end the turn with your reply again.`,
+  }
+}
+
+/**
  * Changes a ticket. A worker changes only its own (progress, decision, lesson,
  * status 進行中 / 卡住 / 待確認 with reason); the commander, the person and the
  * CLI outside a worker pane change any, any field. 卡住 and 待確認 come with
