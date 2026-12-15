@@ -37,6 +37,8 @@ claude plugin update herdr-commander@herdr-commander
 
 執行期資料（jobs、results、tasks、workers、out、panes、lease、owned）放在 `%LOCALAPPDATA%\herdr-commander\runtime\<workspace>\`，不在 plugin 資料夾裡。所以更新不會清掉它，安裝版、開發版、Codex 啟動器也共用同一份。`HERDR_BRIDGE_RUNTIME` 可以改這個位置（測試用）。
 
+舊紀錄每天歸檔一次（0.6.3）：已結束超過 3 天、而且 worker 已經關掉的 job，以及沒有任何 job 再指到的已關閉 worker，會搬到 `<workspace>\archive\`。只搬不刪，用 id 照樣找得到。每次 bridge 呼叫都要掃全部 job 和 worker 紀錄，Windows 上一千個檔光打開就要好幾秒；當天第一次呼叫時另開一個程序去搬，不拖慢那次呼叫。同一次呼叫內讀過的檔案會記住，只有檔案變了才重讀（看修改時間和大小）。2026-12-14 壓力測試時，t1（16 個 worker）一次狀態查詢要 75 秒，現在約 6 秒，歸檔後更少。
+
 - Claude：plugin 裝在使用者層級，但 herdr 外什麼都不做。
 - Codex：只有用 `herdr-codex.ps1` 或 bridge 開出來的那個 Codex 會生效，全部用 `codex -c` 覆寫帶入；一般的 `codex` 不受影響，也不寫 `~/.codex/*`。
 
@@ -57,7 +59,7 @@ claude plugin update herdr-commander@herdr-commander
 | 原生工具 | 在 herdr 裡變成 |
 |---|---|
 | Agent，`subagent_type` 是 `herdr-commander:claude-worker` 或 `herdr-commander:codex-worker` | 在 commander 所在的資料夾旁開一個 herdr pane，裡面跑 Claude 或 Codex worker。立刻回「已在背景啟動」，id 是 `herdr-agent-<workspace>-<6 碼>`，outputFile 是 bridge 維護的 Markdown 紀錄（任務、雙方訊息、每次 Read 時的最新畫面）。**其他類型（Explore、general-purpose 等）、fork、remote 一律照原生，不開 pane（使用者已定）**。啟動器的類型 `herdr-commander:<啟動器>-<值>` 也在這裡：開 Claude worker，但改用啟動器的指令啟動（0.4.0 起，見下面「啟動器」） |
-| SendMessage | worker 傳給 `main`（或派工者的 pane id／名字）：原樣立刻轉給派工者，當作中途報告（不算交件）；派工者是 Claude 時用跨 session 訊息寄過去。派工者傳給 worker（herdr id、名字、pane id）：併進進行中的 job；上一個 job 已完成就重新打開同一個 job；worker 正忙別人的 job 就排隊。目標是 bridge 開的 Claude worker 時當場用跨 session 訊息寄出，工具結果會說「已送達」「等 worker 起來再寄」或「送不到：原因」。不看訊息內容 |
+| SendMessage | worker 傳給 `main`（或派工者的 pane id／名字）：原樣立刻轉給派工者，當作中途報告（不算交件）；派工者是 Claude 時用跨 session 訊息寄過去。派工者傳給 worker（herdr id、名字、pane id）：併進進行中的 job；上一個 job 已完成就重新打開同一個 job；worker 正忙別人的 job 就排隊。目標是 bridge 開的 Claude worker 時當場用跨 session 訊息寄出，工具結果會說「已送達」「等 worker 起來再寄」或「送不到：原因」。worker 傳給**另一個** Claude worker（0.6.3）：不開 job，當場直接寄到對方的 session，開頭標明「另一個 worker 傳來的，不是派工者」，兩邊工作單各記一筆；對方還沒回報 session 時直接說送不到、不排隊。不看訊息內容 |
 | TaskStop（herdr id，或自己開的 worker 的名字／pane id） | 送 Ctrl+C、關掉 pane，**不問人**；別人開的 pane 一律拒絕 |
 | ListAgents | 原生清單後面接著列：自己開的 herdr worker（id、名字、狀態、目前的 job、排隊數、資料夾、輸出檔），以及其他 herdr pane 的畫面檔路徑 |
 | Read 執行期資料夾裡的檔案 | 先由 bridge 刷新（worker 輸出檔補上最新畫面；`panes\<pane>.txt` 寫入該 pane 畫面），再交給原生 Read；這個資料夾的 Read 不跳權限詢問 |
@@ -67,9 +69,9 @@ claude plugin update herdr-commander@herdr-commander
 Claude worker 怎麼收到工作（0.3.0 起）：bridge 開的 Claude worker、由 Claude 派工者（有這個 mod 的 Claude session）派工時，任務和之後用 SendMessage 送來的訊息都走 **Claude Code 內建的跨 session 訊息**，不再打字進輸入框：
 - worker 的 mod 啟動時（以及 `/clear`、`/resume` 換對話後）把自己的 session id 交給 bridge，記在它的 worker 紀錄上。沒記到就每 5 秒再試，直到記到為止，最多試 5 分鐘；每次等 bridge 最多 30 秒。之後收到 prompt 時也會再試一次（0.3.2 起；之前只試一次、等 8 秒，機器一慢就永遠回報不了，見下面「送不到」）。派工者的 mod 在 Agent、`herdr_worker_spawn`、SendMessage 時帶上自己的 session id，記在 job 上（每次都更新，派工者換過對話也找得到）。
 - bridge 不打字，只把 job 標成「待寄」（`pending`），保存要寄的內容：訊息本身，不加任何標頭；第一份是任務加上還沒送的訊息。沒有長度限制，也不走任務檔（不經命令列）。
-- 派工者的 mod 寄出：SendMessage 被接管時當場寄，Agent 開好 worker 時寄一次，輪詢時有待寄的也寄。取走的同時 bridge 先記送達時間、狀態改成「寄送中」（`sending`），寄完再回報。先記時間的原因：worker 可能在 mod 回報之前就收到、做完、結束這一輪，而完成判斷要看「這一輪有沒有收到最新的送達」。
+- 派工者的 mod 寄出：SendMessage 被接管時當場寄，Agent 開好 worker 時寄一次，輪詢時有待寄的也寄。輪詢只在「剛拿到的狀態」顯示沒有派出去的工作時才停；上一次查詢還沒回來（比輪詢間隔慢）或失敗時繼續輪詢，查詢失敗時也照樣試著寄（0.6.3 前會在這兩種情況停掉輪詢，待寄的 job 就永遠沒人寄）。取走的同時 bridge 先記送達時間、狀態改成「寄送中」（`sending`），寄完再回報。先記時間的原因：worker 可能在 mod 回報之前就收到、做完、結束這一輪，而完成判斷要看「這一輪有沒有收到最新的送達」。
 - worker 收到的是一則跨 session 訊息：閒置時會開新的一輪，忙碌時在它下一次工具結果後面送進去；模型知道這不是使用者打的。
-- **送不到時絕對不改回打字**（使用者決定）：撤回這次送達（訊息回到未送）、job 標成「送不到」（`undeliverable`）並記一筆事件帶原因，SendMessage 的工具結果直接說「送不到：原因」，由派工者決定重送、TaskStop 或問人。之後再 SendMessage 給同一個 worker，會接續同一個 job 重送。worker 開始跑之後超過 180 秒都沒回報 session id，也算送不到（0.3.2 前是 60 秒；這段時間從 herdr 看到 Claude 程序就開始算，Claude 還要載完 plugin 才會回報，2026-10-20 機器變慢時就要 60 秒以上）。
+- **送不到時絕對不改回打字**（使用者決定）：撤回這次送達（訊息回到未送）、job 標成「送不到」（`undeliverable`）並記一筆事件帶原因，SendMessage 的工具結果直接說「送不到：原因」，由派工者決定重送、TaskStop 或問人。之後再 SendMessage 給同一個 worker，會接續同一個 job 重送。第一次寄送等了 10 分鐘都沒被派工者的 mod 取走（派工者的 session 不在了，或它的 mod 沒在輪詢），job 就放棄（`failed`，事件 `undeliverable` 帶原因），排在後面的 job 照常送出（0.6.3）。worker 開始跑之後超過 180 秒都沒回報 session id，也算送不到（0.3.2 前是 60 秒；這段時間從 herdr 看到 Claude 程序就開始算，Claude 還要載完 plugin 才會回報，2026-10-20 機器變慢時就要 60 秒以上）。
 - 權限模式：目前**讀不到派工者即時的權限模式**，worker 用使用者設定的預設模式啟動。派工者如果用 shift+tab 或 `--permission-mode` 改過模式，雙方模式不同，跨 session 訊息可能會被擋下等人同意。（原本打算從 classic hook 輸入的 `permission_mode` 取，但實機 debug log 顯示 `classic.SessionStart`、`classic.UserPromptSubmit` 都被內建安全 plugin 略過，永遠不會跑，所以拿掉了。帶 `permission_mode` 給 bridge、bridge 加 `--permission-mode` 的程式還在，只是現在沒有來源給它值。）
 - 派工者的模型照通知裡的 `from=` 地址直接回 worker（不經 SendMessage 的接管，bridge 本來看不到）：worker 的 mod 在 `session.receive` 收到別的 session 的模型寫的訊息時（不是這個 plugin 自己寄的），把原文和收到的時間交給 bridge，一律當作這個 worker 的派工者傳來的：有進行中的 job 就附加進去；沒有就重新打開派工者最近一個已完成的 job；都沒有就不記。送達時間用 worker 收到的時間，所以這一輪結束時照常算完成、照常把結果寄回派工者。
 - 寄送中卡住：派工者的 mod 取走之後超過 60 秒都沒回報寄送結果（例如程序中途停了），下次取件時標成送不到，原因是「寄送結果一直沒有回來，訊息可能到了、也可能沒到，重送前先 Read worker 的輸出檔」。這種情況不撤回送達，worker 如果其實收到並回覆了，job 照常完成。
@@ -83,6 +85,7 @@ job 怎麼算完成（0.2.2 起，照原生背景子代理）：**Claude worker 
   - `reason` 是 `answer`、沒被中斷、回覆不是空的 → 回覆記成 worker 的訊息、寫進結果檔，job 完成（`completed_via: answer`），只產生一筆 `completed` 事件。派工者只收到**一則**通知，裡面直接附上回覆（跟原生背景子代理一樣；超過 6,000 字截斷，指向輸出檔），再加上「SendMessage 給它接續同一個 job；TaskStop 關掉它的 pane」。
 - 這個 job 的訊息根本沒送到過 worker（送不到且撤回）→ 這一輪不算這個 job，什麼都不做。
 - 這一輪有正常回覆，但派工者又送了新訊息、還在路上（待寄 `pending`、送出中而且有還沒送到的，或讀完 job 之後又送達了一次）→ 不完成：回覆照樣轉給派工者（當成中途回報，事件 `message`），job 留著等新訊息。寫回之前會重新讀一次 job，所以 worker 結束這一輪的同一瞬間送出的訊息不會被蓋掉（2026-12-14 壓力測試時，T-4 有一則就是這樣不見的）。
+  - 這一輪只收到另一個 worker 傳來的訊息（mod 標成 `herdr-peer`）→ 跟 job 無關：不完成、不提醒（0.6.3）。
   - 被中斷、refusal、error、回覆是空的 → 不完成（有待寄的新訊息時不提醒，worker 接著就會收到它）；派工者只收到一次「停下來了，但沒有交出結果」（事件 `stopped_without_answer`）。
 - 沒有開著的 job（job 已完成，或使用者自己在 worker 的 pane 打字）→ 什麼都不做，不轉給 commander。
 
@@ -99,6 +102,8 @@ worker 中途用 SendMessage 傳給 main 的訊息照樣立刻轉給派工者（
 - 通知帶不帶內容（2026-10-19 使用者決定）：**Claude worker 照原生的方式**，中途訊息和最後回覆直接附在通知裡（超過 6,000 字截斷，指向輸出檔）；**Codex worker（用工具或結果檔交件）的通知跟內容拆開**，只說它做完了、新的結果在哪個檔、請去讀，連它的一行摘要都不附。
 
 一個 worker 一次只做一個 job，其他 job 排隊；想平行就多開幾個 worker。
+
+2026-12-14 壓力測試的事故（0.6.3 修正）：T-6、T-2 的 worker 為了輪流借分身互傳訊息，兩則都變成 job，排進對方的佇列。輪到時要由發送方 worker 的 mod 寄出，但它們的輪詢因為狀態查詢太慢（t1 一次 75 秒）已經停了，兩則一直待寄，commander 之後的指示全部排在後面、沒送進去。修法：worker 互傳不開 job；輪詢不再因為查詢慢或失敗而停；狀態查詢只讀一遍檔案、舊紀錄歸檔；待寄太久的 job 放棄，讓佇列往下走。
 
 Codex 端不變：Codex commander／worker 照舊用 `bridge/mcp.mjs` 的 MCP 工具（`herdr_job_complete`、結果檔帶 `job_id:` 檔頭）。排隊、重新打開 job 由 bridge 處理，Codex 一樣適用。
 

@@ -8,6 +8,7 @@ export const COMMANDS = {
   whereami: { run: ops.whereami },
   agents: { run: ops.listAgents },
   snapshot: { run: ops.snapshot },
+  archive: { run: ops.archiveOld },
   read: { run: ops.read },
   explain: { run: ops.explain },
   focus: { run: ops.focus },

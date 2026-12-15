@@ -680,7 +680,28 @@ export const PANE_ID = /^w[A-Za-z0-9]+:p[A-Za-z0-9]+$/
 export type Delivery = { state: 'delivered' } | { state: 'waiting' } | { state: 'behind' } | { state: 'failed'; reason: string }
 
 /** Text for the model after a herdr-routed SendMessage; `relayed`: a reply sent by Claude's cross-session messages. */
+/** A note one herdr worker sent another (the bridge's route, `peer`), as it arrives (in its cross-session envelope or not). */
+export function isPeerNote(text: string): boolean {
+  return /^\s*(<cross-session-message\b[^>]*>\s*)?\[herdr\] A message from another herdr worker\b/.test(text)
+}
+
 export function sentText(out: RouteReply, delivery: Delivery | null = null, relayed: boolean | null = null): { success: boolean; message: string; context: string } {
+  if (out.action === 'peer') {
+    const to = out.to ?? '?'
+    if (delivery?.state !== 'delivered') {
+      const why = delivery?.state === 'failed' ? delivery.reason : 'it has not reported its Claude session yet (still starting)'
+      return {
+        success: false,
+        message: `Not delivered to ${to}: ${why}`,
+        context: `herdr: the message to the other worker ${to} did not go: ${why}. Nothing was queued. Try again shortly, or tell whoever gave you your work.`,
+      }
+    }
+    return {
+      success: true,
+      message: `Message sent to ${to}.`,
+      context: `herdr: sent straight to the other worker ${to} by Claude's cross-session messages. It is no job: it waits in no queue, and that worker is not bound to answer. An answer, if it sends one, comes to you as a message.`,
+    }
+  }
   if (out.action === 'reply') {
     const how = relayed === true
       ? 'sent by Claude\'s cross-session messages'
@@ -721,9 +742,13 @@ export function sentText(out: RouteReply, delivery: Delivery | null = null, rela
 export type RelayNotice = { session_id: string; event_seq: number; job: RawJob; worker: RawWorker | null }
 
 export type RouteReply = {
-  action: 'reply' | 'message' | 'none'
+  action: 'reply' | 'message' | 'peer' | 'none'
   how?: 'appended' | 'reopened' | 'new'
   to?: string
+  /** peer: the other worker's name, its Claude session (null while it starts), and the text to send it. */
+  name?: string | null
+  session_id?: string | null
+  text?: string
   job_id?: string
   ahead?: number
   job?: { job_id: string; status: string; worker: string | null; to: string }

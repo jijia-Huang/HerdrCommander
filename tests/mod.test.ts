@@ -662,6 +662,93 @@ describe('Claude workers by Claude\'s cross-session messages', () => {
     expect(world.sent).toEqual([])
   })
 
+  test('a snapshot slower than the poll interval does not stop the poll: what this pane sent still goes out', async ($, on) => {
+    // 2026-12-14: a worker's poll stopped for good when a tick found the
+    // previous one still running (snapshot > pollSeconds) and read its empty
+    // job list as "nothing sent out"; the message it had queued never went.
+    const world = worldOf(on, { ...HERDR_ENV, HERDR_COMMANDER_ROLE: 'worker' })
+    const clock = mock.clock(on)
+    const sentJob = (status: string) => rawJob({ status, to: 'wA:p9' })
+    let open = () => {}
+    world.gates.snapshot = new Promise<void>(done => {
+      open = done
+    })
+    world.replies.route = { ...PENDING_ROUTE, how: 'new', job: { ...PENDING_ROUTE.job, status: 'queued' } }
+    world.replies['send-take'] = { items: [], failed: [] }
+    world.replies.snapshot = { agents: AGENTS, lease: null, jobs: [sentJob('queued')], workers: [], panes_dir: 'C:/rt/wA/panes' }
+    on('tool.call', () => NATIVE as never)
+    await $.session.start(SESSION)
+    await $.tool.call({ tool: 'SendMessage', to: 'impl', message: 'can I borrow it' } as never)
+    // The first snapshot is still running while the poll fires again and again.
+    for (let i = 0; i < 4; i += 1) {
+      await clock.advance(3000)
+    }
+    open()
+    delete world.gates.snapshot
+    // That snapshot lands (the job still queued) before the job turns pending.
+    await clock.advance(10)
+    await clock.advance(10)
+    world.replies.snapshot = { agents: AGENTS, lease: null, jobs: [sentJob('pending')], workers: [], panes_dir: 'C:/rt/wA/panes' }
+    world.replies['send-take'] = TAKEN
+    world.replies['send-done'] = { job: sentJob('sent'), delivered: true }
+    for (let i = 0; i < 10; i += 1) {
+      await clock.advance(3000)
+    }
+    // (the fake send-take hands the same item over on every poll)
+    expect(world.sent.map(one => one.text)).toContain('and test it')
+  })
+
+  test('a worker\'s SendMessage to another worker goes straight to its session, no job; with no session yet it says so', async ($, on) => {
+    const world = worldOf(on, { ...HERDR_ENV, HERDR_COMMANDER_ROLE: 'worker' })
+    mock.clock(on)
+    const note = '[herdr] A message from another herdr worker, nm (pane wA:p1, ticket T-2), not from whoever gave you your work.\n\nmay I borrow it?'
+    world.replies.route = { action: 'peer', to: WORKER.herdr_id, name: 'impl', session_id: 'session-w', text: note }
+    on('tool.call', () => NATIVE as never)
+    await $.session.start(SESSION)
+    const ran = await $.tool.call({ tool: 'SendMessage', to: 'impl', message: 'may I borrow it?' } as never)
+    expect(world.sent).toHaveLength(1)
+    expect(sessionOf(world.sent[0]?.to)).toContain('session-w')
+    expect(world.sent[0]?.text).toBe(note)
+    expect(ran.result).toEqual({ success: true, message: `Message sent to ${WORKER.herdr_id}.` })
+    expect((ran.context ?? []).join('\n')).toContain('It is no job')
+    expect(world.bridge.some(call => call.command === 'send-take')).toBe(false)
+    world.replies.route = { action: 'peer', to: WORKER.herdr_id, name: 'impl', session_id: null, text: note }
+    const early = await $.tool.call({ tool: 'SendMessage', to: 'impl', message: 'may I borrow it?' } as never)
+    expect(early.result).toMatchObject({ success: false })
+    expect(world.sent).toHaveLength(1)
+  })
+
+  test('a turn another worker\'s note started is named herdr-peer to the bridge', async ($, on) => {
+    const world = worldOf(on, { ...HERDR_ENV, HERDR_COMMANDER_ROLE: 'worker' })
+    const clock = mock.clock(on)
+    on('prompt.submit', ($, e) => ({ text: e.text }) as never)
+    on('turn.complete', () => ({ text: '' }))
+    await $.session.start(SESSION)
+    await $.prompt.submit({ text: '<cross-session-message from="uds:x">\n[herdr] A message from another herdr worker, nm (pane wA:p3).\n\nfree?\n</cross-session-message>', origin: { kind: 'peer' } } as never)
+    await $.turn.complete({ answer: 'yes', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+    await clock.advance(10)
+    expect(world.bridge.filter(call => call.command === 'turn-end').at(-1)?.args).toMatchObject({ origins: ['herdr-peer'] })
+  })
+
+  test('a failed snapshot does not stop the poll either', async ($, on) => {
+    const world = worldOf(on, { ...HERDR_ENV, HERDR_COMMANDER_ROLE: 'worker' })
+    const clock = mock.clock(on)
+    world.replies.route = { ...PENDING_ROUTE, how: 'new', job: { ...PENDING_ROUTE.job, status: 'queued' } }
+    world.replies['send-take'] = { items: [], failed: [] }
+    world.failures.snapshot = { code: 'timeout', message: 'took too long' }
+    on('tool.call', () => NATIVE as never)
+    await $.session.start(SESSION)
+    await $.tool.call({ tool: 'SendMessage', to: 'impl', message: 'can I borrow it' } as never)
+    for (let i = 0; i < 5; i += 1) {
+      await clock.advance(3000)
+    }
+    const before = world.bridge.filter(call => call.command === 'snapshot').length
+    for (let i = 0; i < 5; i += 1) {
+      await clock.advance(3000)
+    }
+    expect(world.bridge.filter(call => call.command === 'snapshot').length).toBeGreaterThan(before)
+  })
+
   test('the poll sends what waits (a worker that reported its session since), and the end of worker-start does too', async ($, on) => {
     const world = worldOf(on, HERDR_ENV)
     const clock = mock.clock(on)

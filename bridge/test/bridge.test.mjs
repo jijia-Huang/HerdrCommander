@@ -38,6 +38,7 @@ beforeEach(() => {
   process.env.FAKE_HERDR_STATE = statePath
   process.env.FAKE_HERDR_LOG = logPath
   process.env.HERDR_BRIDGE_NUDGE_MS = '1'
+  process.env.HERDR_BRIDGE_NO_ARCHIVE = '1'
   process.env.HERDR_BRIDGE_SETTLE_MS = '1'
   process.env.HERDR_BRIDGE_START_MS = '200'
   delete process.env.HERDR_COMMANDER_ROLE
@@ -1460,4 +1461,101 @@ test('consolidation takes each role\'s new lessons, and a closed ticket\'s decis
   ops.ticketConsolidateDone(me, { batch: second.batch })
   assert.equal(ops.ticketConsolidateBegin(me, { role: 'pool/web' }).batch, null)
   assert.throws(() => ops.ticketConsolidateDone(me, { batch: '../x' }), /not a batch id/)
+})
+
+test('records read again only when they change: a write by another process is seen, and a reader gets its own copy', () => {
+  const store = new Store('wA')
+  store.putJob({ job_id: 'job-x', from: 'wA:p1', status: 'sent', created_at: '2026-12-15T00:00:00Z', messages: [] })
+  const first = store.getJob('job-x')
+  first.status = 'mangled'
+  assert.equal(store.getJob('job-x').status, 'sent', 'a copy, not the kept record')
+  assert.equal(store.listJobs().length, 1)
+  // Another process rewrites the file (a different size), and adds one.
+  writeFileSync(store.jobPath('job-x'), JSON.stringify({ job_id: 'job-x', from: 'wA:p1', status: 'completed', created_at: '2026-12-15T00:00:00Z', messages: [] }))
+  writeFileSync(store.jobPath('job-y'), JSON.stringify({ job_id: 'job-y', from: 'wA:p1', status: 'queued', created_at: '2026-12-15T00:00:01Z', messages: [] }))
+  assert.equal(store.getJob('job-x').status, 'completed')
+  assert.deepEqual(store.listJobs().map(job => job.job_id).sort(), ['job-x', 'job-y'])
+})
+
+test('archiveOld moves ended old jobs of gone workers, and workers nothing names, out of the scanned folders; by id they are still found', () => {
+  const store = new Store('wA')
+  const long = '2026-11-01T00:00:00Z'
+  writeFileSync(store.workerPath('herdr-agent-wA-gone01'), JSON.stringify({ herdr_id: 'herdr-agent-wA-gone01', status: 'stopped', pane_id: 'wA:p7', created_at: long, updated_at: long }))
+  writeFileSync(store.workerPath('herdr-agent-wA-live01'), JSON.stringify({ herdr_id: 'herdr-agent-wA-live01', status: 'running', pane_id: 'wA:p8', created_at: long, updated_at: long }))
+  writeFileSync(store.workerPath('herdr-agent-wA-gone02'), JSON.stringify({ herdr_id: 'herdr-agent-wA-gone02', status: 'stopped', pane_id: 'wA:p9', created_at: long, updated_at: long }))
+  const job = (id, worker, status) => writeFileSync(store.jobPath(id), JSON.stringify({ job_id: id, from: 'wA:p1', worker, status, created_at: long, updated_at: long, messages: [] }))
+  job('job-old-done', 'herdr-agent-wA-gone01', 'completed')
+  job('job-live-done', 'herdr-agent-wA-live01', 'completed')
+  job('job-stuck', 'herdr-agent-wA-gone02', 'sent')
+  writeFileSync(store.jobPath('job-new-done'), JSON.stringify({ job_id: 'job-new-done', from: 'wA:p1', worker: 'herdr-agent-wA-gone01', status: 'completed', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), messages: [] }))
+  assert.deepEqual(ops.archiveOld({}, { days: 3 }), { jobs: 1, workers: 0 }, 'gone01 still named by a recent job; gone02 by an open one')
+  assert.deepEqual(store.listJobs().map(one => one.job_id).sort(), ['job-live-done', 'job-new-done', 'job-stuck'])
+  assert.equal(store.getJob('job-old-done').status, 'completed', 'found by id in the archive')
+  assert.equal(existsSync(join(store.dir, 'archive', 'jobs', 'job-old-done.json')), true)
+  // Once nothing names it, the worker goes too, and is still found by id.
+  ops.archiveOld({}, { days: 0 })
+  assert.deepEqual(store.listJobs().map(one => one.job_id).sort(), ['job-live-done', 'job-stuck'])
+  assert.deepEqual(store.listWorkers().map(one => one.herdr_id).sort(), ['herdr-agent-wA-gone02', 'herdr-agent-wA-live01'])
+  assert.equal(store.getWorker('herdr-agent-wA-gone01').status, 'stopped')
+})
+
+test('a worker\'s message to another Claude worker is no job: it goes straight to that worker\'s session, both tickets note it, and the owner\'s next message is not held behind it', async () => {
+  const { herdrId: nineId, jobId } = await crossWorker()
+  const taken = ops.sendTake(me).items[0]
+  ops.sendDone(me, { job_id: jobId, send_id: taken.send_id, delivered: true })
+  // A second Claude worker of mine, in wA:pB.
+  const other = await ops.workerNew(me, { kind: 'claude', cwd: dir, task: 'paint it', from_session: 'session-boss' })
+  arrange({ agents: [...AGENTS, NINE, { ...NINE, pane_id: 'wA:pB' }], nextPane: 'wA:pB', spawnAgent: 'claude' })
+  await ops.workerStart(me, { herdr_id: other.worker.herdr_id })
+  const bee = { from: 'wA:pB', workspace: 'wA', role: 'worker', byUser: false }
+  assert.equal(ops.workerSession(bee, { session_id: 'session-b' }).recorded, true)
+  const jobsBefore = new Store('wA').listJobs().length
+  const routed = await ops.route(bee, { to: nineId, text: 'may I borrow the instance?', from_session: 'session-b' })
+  assert.equal(routed.action, 'peer')
+  assert.equal(routed.to, nineId)
+  assert.equal(routed.session_id, 'session-w')
+  assert.match(routed.text, /^\[herdr\] A message from another herdr worker, .+ \(pane wA:pB, ticket T-2\), not from whoever gave you your work/)
+  assert.match(routed.text, /may I borrow the instance\?$/)
+  assert.equal(new Store('wA').listJobs().length, jobsBefore, 'no job')
+  const tickets = await import('../lib/tickets.mjs')
+  assert.match(tickets.get('T-2').log.at(-1).text, /^傳給 worker .+（T-1）：may I borrow the instance\?/)
+  assert.match(tickets.get('T-1').log.at(-1).text, /^收到 worker .+（pane wA:pB，T-2）的訊息：may I borrow the instance\?/)
+  // wA:p9 answers that note in a turn of its own: its job (open, delivered) is not answered by it.
+  const peerTurn = await ops.turnEnd(nine, answered('sure, it is free', { prompt_at: Date.now(), origins: ['herdr-peer'] }))
+  assert.equal(peerTurn.peer, true)
+  assert.equal(new Store('wA').getJob(jobId).status, 'sent', 'neither completed nor superseded')
+  assert.equal(new Store('wA').getJob(jobId).messages.some(one => one.text === 'sure, it is free'), false)
+  // The owner's next message to wA:p9 joins its own job at once, behind nothing.
+  const next = await ops.message(me, { to: nineId, text: 'and test it', from_session: 'session-boss' })
+  assert.equal(next.action, 'appended')
+  assert.equal(next.job.job_id, jobId)
+  assert.equal(next.job.status, 'pending')
+  // A worker that has not reported its session yet: nothing to send to, still no job.
+  const unseen = await ops.workerNew(me, { kind: 'claude', cwd: dir, task: 'x', from_session: 'session-boss' })
+  const late = await ops.route(bee, { to: unseen.worker.herdr_id, text: 'hi' })
+  assert.deepEqual([late.action, late.session_id], ['peer', null])
+  // The owner itself is not a worker: its messages stay jobs.
+  assert.equal((await ops.route(me, { to: nineId, text: 'more' })).action, 'message')
+})
+
+test('a first send its sender never takes gives up after a while, so the worker\'s queue moves on', async () => {
+  const { herdrId, jobId } = await crossWorker()
+  const store = new Store('wA')
+  assert.equal(store.getJob(jobId).status, 'pending', 'my mod has not taken it')
+  const them = { from: 'wA:p3', workspace: 'wA', role: 'plain', byUser: false }
+  const theirs = await ops.message(them, { to: herdrId, text: 'look at this', from_session: 'session-3' })
+  assert.equal(theirs.job.status, 'queued')
+  // Not yet stale: still behind.
+  assert.equal((await ops.message(them, { to: herdrId, text: 'and this' })).job.status, 'queued')
+  // Ten minutes and more without my mod taking it.
+  const mine = store.getJob(jobId)
+  store.putJob({ ...mine, outbox: { ...mine.outbox, at: new Date(Date.now() - 601000).toISOString() } })
+  const moved = await ops.message(them, { to: herdrId, text: 'still there?' })
+  assert.equal(moved.job.job_id, theirs.job.job_id)
+  assert.equal(moved.job.status, 'pending', 'their job goes next')
+  const gaveUp = store.getJob(jobId)
+  assert.equal(gaveUp.status, 'failed')
+  assert.equal(gaveUp.events.at(-1).type, 'undeliverable')
+  assert.match(gaveUp.events.at(-1).note, /waited over 10 min for the session that sent it \(pane wA:p1\)/)
+  assert.equal(ops.sendTake(me).items.length, 0, 'nothing of mine to send any more')
 })

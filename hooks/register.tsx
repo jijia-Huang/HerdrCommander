@@ -42,6 +42,7 @@ import {
   herdrListing,
   inFlightAt,
   isMemoryPath,
+  isPeerNote,
   isRuntimePath,
   isTicketPath,
   memoryBesideClaudeMd,
@@ -413,6 +414,16 @@ async function sendRounds($: EngineInterface): Promise<Sent[]> {
   return out
 }
 
+/** A worker's message to another Claude worker (route's `peer`): sent now, straight to its session, no job. */
+async function peerDeliver($: EngineInterface, out: RouteReply): Promise<Delivery> {
+  if (!out.session_id || !out.text) {
+    return { state: 'waiting' }
+  }
+  const sent = await $.session.send({ to: { sessionId: out.session_id }, text: out.text })
+    .catch((error: unknown) => ({ isDelivered: false as const, reason: errorText(error) }))
+  return sent.isDelivered ? { state: 'delivered' } : { state: 'failed', reason: sent.reason || 'not delivered' }
+}
+
 /**
  * A worker sends its sender a job event by Claude's cross-session messages,
  * in the words the sender's own notices use, then reports how it went (the
@@ -485,9 +496,15 @@ function stopPolling(): void {
 }
 
 async function runTick($: EngineInterface): Promise<void> {
-  await tick($)
+  const fresh = await tick($)
   const g = await gateOf($)
   if (g.role === 'commander') {
+    return
+  }
+  // Only a snapshot just taken says nothing is out: a tick skipped (the last
+  // one still running, as a snapshot slower than the poll is) or failed reads
+  // old rows, and stopping on them stranded a queued send (2026-12-14).
+  if (!fresh) {
     return
   }
   const jobs = await read($, stJobs)
@@ -527,12 +544,14 @@ async function absorb($: EngineInterface, snap: Snapshot): Promise<{ before: Age
   return { before, rows, jobRows, workerRows }
 }
 
-async function tick($: EngineInterface): Promise<void> {
+/** One poll: true when it took a snapshot and applied it. */
+async function tick($: EngineInterface): Promise<boolean> {
   const g = await gateOf($)
   if (!g.inHerdr || ticking) {
-    return
+    return false
   }
   ticking = true
+  let fresh = false
   try {
     const snap = await bridge<Snapshot>($, 'snapshot', {}, false, 25000)
     const now = await $.clock.now()
@@ -573,6 +592,7 @@ async function tick($: EngineInterface): Promise<void> {
     seeded = true
 
     failures = 0
+    fresh = true
     if (!(await read($, stHerdrUp))) {
       await update($, stHerdrUp, () => true)
       $.ui.toast('herdr is reachable again')
@@ -583,6 +603,11 @@ async function tick($: EngineInterface): Promise<void> {
   } catch (error) {
     failures += 1
     await update($, stLastError, () => errorText(error))
+    // A send waiting on this pane does not wait for herdr's listing: the
+    // bridge finds it itself (send-take reads only the job records).
+    if ((await read($, stJobs)).some(job => job.from === g.paneId && (job.status === 'pending' || job.status === 'queued'))) {
+      later($, () => sendPending($))
+    }
     if (failures === 3) {
       await update($, stHerdrUp, () => false)
       $.ui.toast(`herdr not responding: ${errorText(error).slice(0, 80)}`)
@@ -590,6 +615,7 @@ async function tick($: EngineInterface): Promise<void> {
   } finally {
     ticking = false
   }
+  return fresh
 }
 
 /** Coalescing reporter: the latest wanted state wins, sent off the dispatch. */
@@ -944,7 +970,9 @@ export const register: Register = (on, rawOptions) => {
     if (back !== null) {
       inFlight.delete(back)
     }
-    const origin = back !== null ? 'subagent-handback' : e.origin?.kind ?? 'unclassified'
+    // Another worker's note (route's peer send) is not this worker's work: a
+    // turn that took only such notes says nothing about its job.
+    const origin = back !== null ? 'subagent-handback' : isPeerNote(text) ? 'herdr-peer' : e.origin?.kind ?? 'unclassified'
     if (e.turnId === undefined) {
       turnStartedAt = lastPromptAt
       turnOrigins = [origin]
@@ -1154,6 +1182,11 @@ export const register: Register = (on, rawOptions) => {
       if (out.action === 'none') {
         return next(e)
       }
+      if (out.action === 'peer') {
+        const delivery = await peerDeliver($, out)
+        const shown = sentText(out, delivery)
+        return { result: { success: shown.success, message: shown.message }, context: [shown.context] }
+      }
       // A worker's report goes to its Claude sender as a cross-session message.
       const relayed = out.action === 'reply' ? await relay($, out.notice) : null
       // A message for a Claude worker goes the same way, now (after a send to
@@ -1266,6 +1299,10 @@ export const register: Register = (on, rawOptions) => {
         const out = await bridge<RouteReply>($, 'route', { to: e.to, text: e.text, from_session: await $.session.id() })
         if (out.action === 'none') {
           return next(e)
+        }
+        if (out.action === 'peer') {
+          const delivery = await peerDeliver($, out)
+          return delivery.state === 'delivered' ? { isDelivered: true as const } : { isDelivered: false as const, reason: delivery.state === 'failed' ? delivery.reason : 'not delivered' }
         }
         if (out.action === 'reply') {
           later($, () => relay($, out.notice))

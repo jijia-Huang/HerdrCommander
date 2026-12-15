@@ -17,6 +17,8 @@ export type World = {
   /** Replies per bridge command; a function gets the call. */
   replies: Record<string, unknown | ((call: BridgeCall) => unknown)>
   failures: Record<string, { code: string; message: string }>
+  /** A bridge command answers only once its gate resolves (a slow call, still running while the poll fires again). */
+  gates: Record<string, Promise<void>>
   /** Claude's cross-session messages the mod sent ($.session.send), and how the engine answers them. */
   sent: Array<{ to: unknown; text: string; origin: unknown }>
   sendResult: { isDelivered: true } | { isDelivered: false; reason: string }
@@ -66,6 +68,7 @@ export function worldOf(on: On, env: Readonly<Record<string, string>> = {}): Wor
       read: { pane_id: 'wA:p2', text: 'line one\nAllow git apply? (y/n)' },
     },
     failures: {},
+    gates: {},
     sent: [],
     sendResult: { isDelivered: true },
   }
@@ -79,7 +82,7 @@ export function worldOf(on: On, env: Readonly<Record<string, string>> = {}): Wor
   on('session.id', () => ({ value: 'session-1' }))
   on('session.cwd', () => ({ value: 'D:\\work' }))
 
-  on('process.run', ($, e) => {
+  on('process.run', async ($, e) => {
     const argv = e.argv
     const command = argv[2] ?? ''
     const payload = argv[3] ?? ''
@@ -87,6 +90,7 @@ export function worldOf(on: On, env: Readonly<Record<string, string>> = {}): Wor
     const fromStdin = argv.includes('--args-stdin') && e.init?.stdin ? (JSON.parse(e.init.stdin) as Record<string, unknown>) : {}
     const call: BridgeCall = { command, args: { ...fromArgv, ...fromStdin }, flags: argv.slice(4), argv: [...argv], stdin: Object.keys(fromStdin) }
     world.bridge.push(call)
+    await world.gates[command]
     const failure = world.failures[command]
     const reply = world.replies[command]
     const body = failure

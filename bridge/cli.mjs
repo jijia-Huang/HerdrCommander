@@ -116,6 +116,34 @@ async function codexLaunch(ctx, args) {
   return code
 }
 
+/**
+ * Once a day, a separate process moves old records to the archive (ops
+ * archiveOld): this call answers without waiting for it. The stamp is taken
+ * first, so calls at the same moment start it once.
+ */
+async function archiveDaily(command) {
+  if (command === 'archive' || process.env.HERDR_BRIDGE_NO_ARCHIVE === '1') {
+    return
+  }
+  try {
+    const { statSync, writeFileSync } = await import('node:fs')
+    const { join } = await import('node:path')
+    const { spawn } = await import('node:child_process')
+    const { fileURLToPath } = await import('node:url')
+    const { runtimeRoot } = await import('./lib/paths.mjs')
+    const stamp = join(runtimeRoot(), 'archive.stamp')
+    let last = 0
+    try {
+      last = statSync(stamp).mtimeMs
+    } catch {}
+    if (Date.now() - last < 86400000) {
+      return
+    }
+    writeFileSync(stamp, new Date().toISOString(), 'utf8')
+    spawn(process.execPath, [fileURLToPath(import.meta.url), 'archive'], { detached: true, stdio: 'ignore', windowsHide: true }).unref()
+  } catch {}
+}
+
 const first = process.argv[2]
 if (first === 'codex-launch') {
   const { ctx, args } = parse(process.argv.slice(2))
@@ -124,4 +152,5 @@ if (first === 'codex-launch') {
   const out = await main()
   process.stdout.write(`${JSON.stringify(out)}\n`)
   process.exitCode = out.ok ? 0 : 1
+  await archiveDaily(first)
 }
