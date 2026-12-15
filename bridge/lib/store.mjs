@@ -2,7 +2,7 @@
 // reader never sees half a file; the bridge is one short process per call.
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { workspaceDir } from './paths.mjs'
 
@@ -42,6 +42,12 @@ function statOf(path) {
   } catch {
     return null
   }
+}
+
+/** Drops what this process kept of a file (and its folder's listing): it was just written or moved. */
+function forget(path) {
+  records.delete(path)
+  listings.delete(dirname(path))
 }
 
 /** readJson for a record file, read again only when the file changed. */
@@ -84,6 +90,7 @@ export function writeJson(path, value) {
   for (let attempt = 0; ; attempt += 1) {
     try {
       renameSync(tmp, path)
+      forget(path)
       return
     } catch (error) {
       if (attempt >= 20 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) {
@@ -179,11 +186,17 @@ export class Store {
   // find them by id.
 
   archiveJob(jobId) {
-    renameSync(this.jobPath(jobId), join(ensure(join(this.dir, 'archive', 'jobs')), `${jobId}.json`))
+    const to = join(ensure(join(this.dir, 'archive', 'jobs')), `${jobId}.json`)
+    renameSync(this.jobPath(jobId), to)
+    forget(this.jobPath(jobId))
+    forget(to)
   }
 
   archiveWorker(id) {
-    renameSync(this.workerPath(id), join(ensure(join(this.dir, 'archive', 'workers')), `${id}.json`))
+    const to = join(ensure(join(this.dir, 'archive', 'workers')), `${id}.json`)
+    renameSync(this.workerPath(id), to)
+    forget(this.workerPath(id))
+    forget(to)
   }
 
   putJob(job) {

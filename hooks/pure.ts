@@ -682,7 +682,8 @@ export type Delivery = { state: 'delivered' } | { state: 'waiting' } | { state: 
 /** Text for the model after a herdr-routed SendMessage; `relayed`: a reply sent by Claude's cross-session messages. */
 /** A note one herdr worker sent another (the bridge's route, `peer`), as it arrives (in its cross-session envelope or not). */
 export function isPeerNote(text: string): boolean {
-  return /^\s*(<cross-session-message\b[^>]*>\s*)?\[herdr\] A message from another herdr worker\b/.test(text)
+  // The engine may put a line of its own first ("Another Claude session sent a message:").
+  return /^\s*([^\n<]*:\s*)?(<cross-session-message\b[^>]*>\s*)?\[herdr\] A message from another herdr worker\b/.test(text)
 }
 
 export function sentText(out: RouteReply, delivery: Delivery | null = null, relayed: boolean | null = null): { success: boolean; message: string; context: string } {

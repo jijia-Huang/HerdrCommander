@@ -728,6 +728,15 @@ describe('Claude workers by Claude\'s cross-session messages', () => {
     await $.turn.complete({ answer: 'yes', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
     await clock.advance(10)
     expect(world.bridge.filter(call => call.command === 'turn-end').at(-1)?.args).toMatchObject({ origins: ['herdr-peer'] })
+    // As the engine words it, a line of its own first; and the owner's own message is not one.
+    await $.prompt.submit({ text: 'Another Claude session sent a message: <cross-session-message from="uds:x">\n[herdr] A message from another herdr worker, nm (pane wA:p3).\n\nfree?\n</cross-session-message>', origin: { kind: 'peer' } } as never)
+    await $.turn.complete({ answer: 'yes', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' } as never)
+    await clock.advance(10)
+    expect(world.bridge.filter(call => call.command === 'turn-end').at(-1)?.args).toMatchObject({ origins: ['herdr-peer'] })
+    await $.prompt.submit({ text: 'Another Claude session sent a message: <cross-session-message from="uds:y">\ncommander: quote "[herdr] A message from another herdr worker" in docs\n</cross-session-message>', origin: { kind: 'peer' } } as never)
+    await $.turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, turnId: 't3', reason: 'answer' } as never)
+    await clock.advance(10)
+    expect(world.bridge.filter(call => call.command === 'turn-end').at(-1)?.args).toMatchObject({ origins: ['peer'] })
   })
 
   test('a failed snapshot does not stop the poll either', async ($, on) => {

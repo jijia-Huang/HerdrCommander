@@ -1088,10 +1088,12 @@ function withWorkerText(job, text) {
 export async function turnEnd(ctx, { started_at: startedAt, prompt_at: promptAt, reason, aborted, answer, background, origins } = {}) {
   requireFrom(ctx)
   // A turn that took only other workers' notes (peerSend: no job, the mod
-  // names them herdr-peer) answered those, not this worker's job.
-  if (Array.isArray(origins) && origins.length > 0 && origins.every(one => one === 'herdr-peer')) {
-    return { job: null, peer: true }
-  }
+  // names them herdr-peer) is not an answer to this worker's job, but what it
+  // says may be its work going on (a note "the instance is free", and the
+  // worker goes on with its job): it reaches the sender as a report along the
+  // way, and the job stays open. With no open job, as a turn background work
+  // started (lateAnswer).
+  const peerOnly = Array.isArray(origins) && origins.length > 0 && origins.every(one => one === 'herdr-peer')
   const open = allJobs()
     .filter(({ job }) => job.to === ctx.from && OPEN_JOB.has(job.status))
     .sort((a, b) => String(b.job.delivered_at ?? '').localeCompare(String(a.job.delivered_at ?? '')))[0]
@@ -1102,6 +1104,19 @@ export async function turnEnd(ctx, { started_at: startedAt, prompt_at: promptAt,
   let job = open.job
   if (!job.delivered_at) {
     return { job }
+  }
+  if (peerOnly) {
+    const said = typeof answer === 'string' ? answer : ''
+    const fresh = store.getJob(job.job_id)
+    if (reason !== 'answer' || aborted === true || said.trim() === '' || !fresh || !OPEN_JOB.has(fresh.status)) {
+      return { job: fresh ?? job, peer: true }
+    }
+    job = withWorkerText(fresh, said)
+    job = withEvent(job, 'message', { message_seq: job.seq, ...relayMark(job) })
+    store.putJob(job)
+    ticketNote(job, `回報（回覆其他 worker 的訊息後，單繼續）：${preview(said, 160)}`, { type: 'answer', peer: true, job_id: job.job_id, text: said })
+    writeWorkerOutput(job.worker)
+    return { job, peer: true, notice: noticeOf(job, job.seq) }
   }
   const at = typeof promptAt === 'number' ? promptAt : typeof startedAt === 'number' ? startedAt : null
   const coversJob = at === null || new Date(at).toISOString() >= job.delivered_at
@@ -1160,7 +1175,7 @@ export async function turnEnd(ctx, { started_at: startedAt, prompt_at: promptAt,
 }
 
 /** Prompt origins of a turn that background work started, not a person or another session. */
-const LATE_ORIGINS = new Set(['task-notification', 'scheduled-trigger', 'subagent-handback'])
+const LATE_ORIGINS = new Set(['task-notification', 'scheduled-trigger', 'subagent-handback', 'herdr-peer'])
 
 /** What the worker's Stop listed as still in flight, as short lines (at most 10). */
 function backgroundList(background) {
@@ -2121,17 +2136,18 @@ function peerSend(ctx, target, text) {
   }
   const who = `${me?.name || ctx.from}（pane ${ctx.from}${me?.ticket ? `，${me.ticket}` : ''}）`
   const header = `[herdr] A message from another herdr worker, ${me?.name || ctx.from} (pane ${ctx.from}${me?.ticket ? `, ticket ${me.ticket}` : ''}), not from whoever gave you your work: it is no job and changes nothing of yours unless your own instructions say so. To answer it, SendMessage to ${me?.herdr_id ?? ctx.from}.`
-  if (me?.ticket) {
+  const session = target_worker.session_id ?? null
+  if (session && me?.ticket) {
     softly(() => tickets.note(me.ticket, `傳給 worker ${target_worker.name || target_worker.pane_id}（${target_worker.ticket ?? '無工作單'}）：${preview(text, 120)}`, { type: 'peer', to: target_worker.herdr_id, text }))
   }
-  if (target_worker.ticket) {
+  if (session && target_worker.ticket) {
     softly(() => tickets.note(target_worker.ticket, `收到 worker ${who}的訊息：${preview(text, 120)}`, { type: 'peer', from: me?.herdr_id ?? ctx.from, text }))
   }
   return {
     action: 'peer',
     to: target_worker.herdr_id,
     name: target_worker.name ?? null,
-    session_id: target_worker.session_id ?? null,
+    session_id: session,
     text: `${header}\n\n${text}`,
   }
 }

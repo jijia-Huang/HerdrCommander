@@ -37,7 +37,7 @@ claude plugin update herdr-commander@herdr-commander
 
 執行期資料（jobs、results、tasks、workers、out、panes、lease、owned）放在 `%LOCALAPPDATA%\herdr-commander\runtime\<workspace>\`，不在 plugin 資料夾裡。所以更新不會清掉它，安裝版、開發版、Codex 啟動器也共用同一份。`HERDR_BRIDGE_RUNTIME` 可以改這個位置（測試用）。
 
-舊紀錄每天歸檔一次（0.6.3）：已結束超過 3 天、而且 worker 已經關掉的 job，以及沒有任何 job 再指到的已關閉 worker，會搬到 `<workspace>\archive\`。只搬不刪，用 id 照樣找得到。每次 bridge 呼叫都要掃全部 job 和 worker 紀錄，Windows 上一千個檔光打開就要好幾秒；當天第一次呼叫時另開一個程序去搬，不拖慢那次呼叫。同一次呼叫內讀過的檔案會記住，只有檔案變了才重讀（看修改時間和大小）。2026-12-14 壓力測試時，t1（16 個 worker）一次狀態查詢要 75 秒，現在約 6 秒，歸檔後更少。
+舊紀錄每天歸檔一次（0.6.3）：已結束超過 3 天、而且 worker 已經關掉的 job，以及沒有任何 job 再指到的已關閉 worker，會搬到 `<workspace>\archive\`。只搬不刪，用 id 照樣找得到。每次 bridge 呼叫都要掃全部 job 和 worker 紀錄，Windows 上一千個檔光打開就要好幾秒；當天第一次呼叫時另開一個程序去搬，不拖慢那次呼叫。同一次呼叫內讀過的檔案會記住，只有檔案變了才重讀（看修改時間和大小）。2026-12-14 壓力測試時，t1（16 個 worker）一次狀態查詢要 75 秒；改成只讀一遍後約 9 秒，在資料副本上歸檔（搬走 413 個 job、396 個 worker）後約 6.5 秒。剩下的主要是向 herdr app 要 agent 清單（單獨呼叫也要約 6 秒，機器忙時量的）。
 
 - Claude：plugin 裝在使用者層級，但 herdr 外什麼都不做。
 - Codex：只有用 `herdr-codex.ps1` 或 bridge 開出來的那個 Codex 會生效，全部用 `codex -c` 覆寫帶入；一般的 `codex` 不受影響，也不寫 `~/.codex/*`。
@@ -85,7 +85,7 @@ job 怎麼算完成（0.2.2 起，照原生背景子代理）：**Claude worker 
   - `reason` 是 `answer`、沒被中斷、回覆不是空的 → 回覆記成 worker 的訊息、寫進結果檔，job 完成（`completed_via: answer`），只產生一筆 `completed` 事件。派工者只收到**一則**通知，裡面直接附上回覆（跟原生背景子代理一樣；超過 6,000 字截斷，指向輸出檔），再加上「SendMessage 給它接續同一個 job；TaskStop 關掉它的 pane」。
 - 這個 job 的訊息根本沒送到過 worker（送不到且撤回）→ 這一輪不算這個 job，什麼都不做。
 - 這一輪有正常回覆，但派工者又送了新訊息、還在路上（待寄 `pending`、送出中而且有還沒送到的，或讀完 job 之後又送達了一次）→ 不完成：回覆照樣轉給派工者（當成中途回報，事件 `message`），job 留著等新訊息。寫回之前會重新讀一次 job，所以 worker 結束這一輪的同一瞬間送出的訊息不會被蓋掉（2026-12-14 壓力測試時，T-4 有一則就是這樣不見的）。
-  - 這一輪只收到另一個 worker 傳來的訊息（mod 標成 `herdr-peer`）→ 跟 job 無關：不完成、不提醒（0.6.3）。
+  - 這一輪只收到另一個 worker 傳來的訊息（mod 標成 `herdr-peer`）→ 不算交件，job 不完成；有回覆就當中途回報轉給派工者（例如收到「分身讓出來了」後接著做完驗證）。job 已經完成時，比照背景工作喚醒的回合，算那個 job 的後續回覆（0.6.3）。
   - 被中斷、refusal、error、回覆是空的 → 不完成（有待寄的新訊息時不提醒，worker 接著就會收到它）；派工者只收到一次「停下來了，但沒有交出結果」（事件 `stopped_without_answer`）。
 - 沒有開著的 job（job 已完成，或使用者自己在 worker 的 pane 打字）→ 什麼都不做，不轉給 commander。
 

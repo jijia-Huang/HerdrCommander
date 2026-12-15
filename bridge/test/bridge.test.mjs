@@ -1520,11 +1520,14 @@ test('a worker\'s message to another Claude worker is no job: it goes straight t
   const tickets = await import('../lib/tickets.mjs')
   assert.match(tickets.get('T-2').log.at(-1).text, /^傳給 worker .+（T-1）：may I borrow the instance\?/)
   assert.match(tickets.get('T-1').log.at(-1).text, /^收到 worker .+（pane wA:pB，T-2）的訊息：may I borrow the instance\?/)
-  // wA:p9 answers that note in a turn of its own: its job (open, delivered) is not answered by it.
+  // wA:p9 answers that note in a turn of its own: its open job does not complete on it, but
+  // what it said reaches its sender as a report along the way.
   const peerTurn = await ops.turnEnd(nine, answered('sure, it is free', { prompt_at: Date.now(), origins: ['herdr-peer'] }))
   assert.equal(peerTurn.peer, true)
-  assert.equal(new Store('wA').getJob(jobId).status, 'sent', 'neither completed nor superseded')
-  assert.equal(new Store('wA').getJob(jobId).messages.some(one => one.text === 'sure, it is free'), false)
+  assert.equal(new Store('wA').getJob(jobId).status, 'sent', 'still open')
+  assert.equal(peerTurn.job.events.at(-1).type, 'message')
+  assert.equal(peerTurn.notice.session_id, 'session-boss')
+  assert.equal(new Store('wA').getJob(jobId).messages.at(-1).text, 'sure, it is free')
   // The owner's next message to wA:p9 joins its own job at once, behind nothing.
   const next = await ops.message(me, { to: nineId, text: 'and test it', from_session: 'session-boss' })
   assert.equal(next.action, 'appended')
@@ -1532,10 +1535,17 @@ test('a worker\'s message to another Claude worker is no job: it goes straight t
   assert.equal(next.job.status, 'pending')
   // A worker that has not reported its session yet: nothing to send to, still no job.
   const unseen = await ops.workerNew(me, { kind: 'claude', cwd: dir, task: 'x', from_session: 'session-boss' })
-  const late = await ops.route(bee, { to: unseen.worker.herdr_id, text: 'hi' })
-  assert.deepEqual([late.action, late.session_id], ['peer', null])
+  const early = await ops.route(bee, { to: unseen.worker.herdr_id, text: 'hi' })
+  assert.deepEqual([early.action, early.session_id], ['peer', null])
+  assert.equal(tickets.get('T-3')?.log.some(one => /^收到 worker/.test(one.text)) ?? false, false, 'no note when nothing could be sent')
   // The owner itself is not a worker: its messages stay jobs.
   assert.equal((await ops.route(me, { to: nineId, text: 'more' })).action, 'message')
+  // With its job done, a turn a note started is that job's later answer (it may be the work going on).
+  const taken2 = ops.sendTake(me).items[0]
+  ops.sendDone(me, { job_id: jobId, send_id: taken2.send_id, delivered: true })
+  assert.equal((await ops.turnEnd(nine, answered('built', { prompt_at: Date.now() }))).job.status, 'completed')
+  const late = await ops.turnEnd(nine, answered('verified on the instance', { started_at: Date.now() + 1000, origins: ['herdr-peer'] }))
+  assert.deepEqual([late.completed, late.late], [true, true])
 })
 
 test('a first send its sender never takes gives up after a while, so the worker\'s queue moves on', async () => {
