@@ -356,6 +356,9 @@ export function eventText(job: JobRow, event: JobEvent, workers: readonly Worker
   if (event.type === 'start_failed') {
     return `${label} could not start: ${event.note ?? ''} Job ${job.jobId} failed.`
   }
+  if (event.type === 'not_started') {
+    return `${label} has not started on job ${job.jobId}: ${event.note ?? 'it did not start working'}.${file} Read its screen first; the text is already in its pane, so do not resend blindly. Then SendMessage to ${id} (same job), TaskStop ${id} and start another, or ask the person. Never answer a permission dialog for it.`
+  }
   if (event.type === 'start_blocked') {
     return `${label} is waiting on a prompt in its pane (folder trust, login, …); the person has to answer it there. Job ${job.jobId} goes out once the worker is idle.`
   }

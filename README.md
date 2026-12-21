@@ -161,10 +161,10 @@ herdr app（`herdr-app.exe`，底層是 herdr-core，CLI 叫 `hc`）開的 termi
 - **沒有對應、改成不做事**：`report-agent`、`release-agent`、`report-agent-session`、`report-metadata`、`notification show`（app 自己會讀 Claude 回報的狀態；commander 的 toast 照常）。`agent focus` 回 `unsupported`。
 - **Codex worker（`hc-codex-worker` 分支起支援）**：Codex 自己會用 OSC 7501 回報狀態（`app=codex`，idle／working／done），跟 Claude 一樣由 app 讀，bridge 照 `status.app`／`status.state` 判斷，不用另外接。以前看到的 `reported=false` 是因為 Codex 一開就停在「Update available」選單、還沒開始回報；`codexArgs` 現在帶 `-c check_for_update_on_startup=false`，也帶 hc 說明要求的 `--no-daemon`（不然 Codex 的指令會跑到 hc 外面的共用背景 server）。2026-12-21 用 codex-cli 0.170.0 實測：關掉更新檢查後一開就是 `{app: codex, state: idle}`，送任務後 `working` → `done`。
   - 開法：`terminal.run` 跑 `codex-launch b64:{role: worker, workspace}`。terminal 的位址要開了才知道，所以 payload 不帶 pane，`codex-launch` 在 hc 裡改用自己的 `HC_TERMINAL_ID`。
-  - 開好之後、送第一個任務前，先按一次 Esc：Codex 0.179.0 一開就跳「Your 2026 Codex Recap」公告，同時已經回報 idle，任務的 Enter 會被公告吃掉。空的輸入框按 Esc 不會怎樣；worker 是 `blocked` 時不按（那是人要回答的對話框）。herdr 裡也一樣做。
-  - 送任務：hc 的 `terminal.send` 會自己按 Enter，但 Codex 偶爾把這個 Enter 當成長段貼上的一部分（實測任務停在輸入框、狀態一直 idle）。所以 hc 回 `started: false` 時，Codex 跟 herdr 一樣等 ~4 秒，沒進入 working 就補一次 Enter；Claude 不補。
-  - 2026-12-21 實機（Tool space，從這個分支的 bridge 開）：三次 `spawn kind=codex`，第一次卡在公告、第二次 Enter 被吃（手動補後都完成），加上 Esc 與補 Enter 之後第三次不用人介入，約 14 秒開好、`herdr_job_complete` 交回結果。
-  - **還沒驗證 `blocked`**：測試機的 Codex 設定不會跳核准，所以沒看到 Codex 等核准時會不會回報 `blocked`。如果不會，worker 停在核准畫面時 bridge 會以為它還在 working。
+  - 送任務：hc 的 `terminal.send` 會自己按 Enter，並回報幾秒內有沒有進入 working（`started`）。Codex 偶爾把這個 Enter 當成長段貼上的一部分，任務停在輸入框、狀態一直 idle。所以 `started` 不是 true 時，Codex 跟 herdr 一樣等 ~4 秒，沒進入 working 就補一次 Enter；Claude 不補。
+  - **判定卡住（herdr 和 hc 都適用）**：補了 Enter 之後 ~4 秒還是沒進入 working（hc 另外看 `turn` 有沒有增加，避免很快做完的一輪被誤判），就把 job 標成 `delivery_unknown`，加一個 `not_started` 事件，派工者會收到「還沒開始、畫面在哪個檔、文字已經在 pane 裡不要盲目重送，看完再決定 SendMessage／TaskStop／問人，絕不代答權限對話框」。bridge 不猜要按什麼鍵：公告、對話框、沒送出的文字都交給派工者看畫面判斷（使用者決定，2026-12-21）。原本為 Codex 公告做的「先按 Esc」已經拿掉。
+  - 2026-12-21 實機（Tool space，從這個分支的 bridge 開，Codex 0.179.0）：`spawn kind=codex` 三次，第一次卡在「Your 2026 Codex Recap」公告，第二次 Enter 被吃，這兩次都是手動補鍵後才完成；第三次不用人介入。`worker-new`＋`worker-start`（Agent 工具走的路徑）一次，約 16 秒開好、完成；對同一個 worker 再送一則（`route`，job 重新打開），實際觸發補 Enter（`nudged: true`）後完成。這幾次都還沒有「判定卡住」這段，卡住判定只有單元測試。
+  - **還沒驗證 `blocked`**：測試機的 Codex 設定不會跳核准（連 `-a on-request -s read-only` 都直接寫檔），所以沒看到 Codex 等核准時會不會回報 `blocked`。如果不會，worker 停在核准畫面時狀態是 working；卡住判定只管「任務送進去後沒開始」，管不到一輪做到一半停在核准畫面。
   - Codex commander（`herdr-codex.ps1`、`codex-launch` 的 commander 角色）照舊只在 herdr 裡能用（dashboard 要 herdr 的 pane split）；在 hc 裡 `codex-launch` 會拒絕 commander 角色。
 
 ### Codex 當 commander 或 worker

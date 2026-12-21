@@ -138,6 +138,8 @@ export function asPane(terminal) {
     name: terminal.name ?? terminal.labels?.[NAME_LABEL] ?? null,
     agent: kindOf(terminal),
     agent_status: statusOf(terminal),
+    // Goes up each time the program leaves working (deliver tells a fast turn by it).
+    turn: typeof terminal.turn === 'number' ? terminal.turn : null,
     terminal_title: terminal.status?.title || terminal.title || '',
     cwd: terminal.foreground?.cwd ?? terminal.cwd ?? '',
     workspace_id: workspaceOf(terminal),

@@ -1128,6 +1128,19 @@ describe('pure helpers', () => {
     expect(notices('wA:p1', [byFile], [worker], [], 0).lines[0]).not.toContain('Found 3 files')
   })
 
+  test('a worker that has not started on its job is named with why, where its screen is, and what the commander may do', () => {
+    const worker: WorkerRow = { herdrId: 'herdr-agent-wA-abc123', kind: 'codex', name: null, agentName: null, paneId: 'wA:p9', status: 'running', cwd: 'D:\\w', outputFile: 'C:/rt/out.md', note: '', jobId: null, queued: 0 }
+    const job: JobRow = {
+      jobId: 'job-1', from: 'wA:p1', to: 'wA:p9', worker: worker.herdrId, kind: 'task', status: 'delivery_unknown', summary: '', body: 'x', resultPath: 'r.md',
+      messages: [], events: [{ seq: 2, type: 'not_started', at: 't', note: 'it did not start working after the text went in and one more Enter' }],
+    }
+    const [line] = notices('wA:p1', [job], [worker], [], 0).lines
+    expect(line).toStartWith('herdr worker herdr-agent-wA-abc123 (pane wA:p9) has not started on job job-1: it did not start working')
+    expect(line).toContain('C:/rt/out.md (Read it)')
+    expect(line).toContain('do not resend blindly')
+    expect(line).toContain('Never answer a permission dialog for it.')
+  })
+
   test('a Claude worker\'s final reply too long for a notice is cut and points to the worker\'s output file', () => {
     const worker: WorkerRow = { herdrId: 'herdr-agent-wA-abc123', kind: 'claude', name: null, agentName: null, paneId: 'wA:p9', status: 'running', cwd: 'D:\\w', outputFile: 'C:/rt/out.md', note: '', jobId: null, queued: 0 }
     const job: JobRow = {

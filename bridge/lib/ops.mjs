@@ -379,7 +379,10 @@ function messagePrompt(job, path, pending) {
  * and drops the Enter (seen with Codex, and on 2026-10-05 with a multi-line
  * task typed into a Claude worker that had just come up). When the pane does
  * not turn to working within ~4 s, one Enter follows; an Enter on an empty or
- * already-sent box does nothing.
+ * already-sent box does nothing. When it still has not started ~4 s after
+ * that, it is `stuck`: something on its screen (a popup, a dialog, text left
+ * in its box) holds it, and the sender is told to look rather than the bridge
+ * guessing at keys.
  */
 async function deliver(paneId, kind, text) {
   const sent = await runJson(['agent', 'prompt', paneId, text], { timeoutMs: 15000 })
@@ -388,23 +391,35 @@ async function deliver(paneId, kind, text) {
   }
   if (backend() === 'hc') {
     // The herdr app presses Enter itself once the paste is in, and says
-    // whether the program started working. Codex can still take that Enter
-    // as part of a long paste (2026-12-21, 0.179.0: the task stayed in the
-    // box, idle, until one more Enter): it gets the same check as in herdr.
+    // whether the program went working within a few seconds. Codex can still
+    // take that Enter as part of a long paste (2026-12-21, 0.179.0: the task
+    // stayed in the box, idle, until one more Enter): it gets the same check
+    // as in herdr. Claude in the app always started on it.
     if (kind === 'claude' || sent?.started === true) {
       return { nudged: false }
     }
   }
-  for (let i = 0; i < 4; i += 1) {
-    await new Promise(done => setTimeout(done, Number(process.env.HERDR_BRIDGE_NUDGE_MS ?? 1000)))
-    const pane = await runJson(['pane', 'get', paneId]).catch(() => null)
-    if (pane?.pane?.agent_status === 'working') {
-      return { nudged: false }
+  // hc counts turns: a turn that began and ended between two reads still shows.
+  const turn = typeof sent?.turn === 'number' ? sent.turn : null
+  const started = async () => {
+    for (let i = 0; i < 4; i += 1) {
+      await new Promise(done => setTimeout(done, Number(process.env.HERDR_BRIDGE_NUDGE_MS ?? 1000)))
+      const pane = (await runJson(['pane', 'get', paneId]).catch(() => null))?.pane
+      if (pane?.agent_status === 'working' || (turn !== null && typeof pane?.turn === 'number' && pane.turn > turn)) {
+        return true
+      }
     }
+    return false
+  }
+  if (await started()) {
+    return { nudged: false }
   }
   await runJson(['agent', 'send-keys', paneId, 'enter'])
-  return { nudged: true }
+  return { nudged: true, stuck: !(await started()) }
 }
+
+/** Why a job is marked stuck (deliver's `stuck`): what the sender is told. */
+export const STUCK_NOTE = 'it did not start working after the text went in and one more Enter: its screen may show a popup or a dialog, or the text may still sit in its input box'
 
 /**
  * The most text typed straight into a pane. `herdr agent prompt` gets the text
@@ -498,10 +513,14 @@ async function deliverJob(store, job, paneId, kind) {
     messages: (next.messages ?? []).map(one => (one.from === 'sender' ? { ...one, delivered: true } : one)),
   }
   try {
-    const { nudged } = await deliver(paneId, kind, text)
+    const { nudged, stuck } = await deliver(paneId, kind, text)
     next.status = 'sent'
     next.nudged = nudged
     delete next.error
+    if (stuck) {
+      // The text is in the pane: never resend it; the sender looks and decides.
+      next = withEvent({ ...next, status: 'delivery_unknown', error: STUCK_NOTE }, 'not_started', { note: STUCK_NOTE })
+    }
   } catch (error) {
     // The text may have reached the pane; never resend automatically.
     next.status = 'delivery_unknown'
@@ -1511,30 +1530,14 @@ async function openWorkerPane(ctx, ws, { kind, cwd, direction = 'right', name, m
   if (detected) {
     await runJson(['agent', 'rename', paneId, agentName]).catch(() => {})
   }
-  await dismissCodexNotice(paneId, kind, detected)
   return { paneId, agentName, detected }
-}
-
-/**
- * A fresh Codex can open on a notice popup while it already reports idle
- * (2026-12-21, 0.179.0: "Your 2026 Codex Recap"); the first task's Enter then
- * goes to the popup and the task sits unsent in the box. One Esc closes such a
- * popup and does nothing in an empty prompt box. Not when Codex is blocked:
- * that dialog is the person's to answer.
- */
-async function dismissCodexNotice(paneId, kind, detected) {
-  if (kind !== 'codex' || !detected || detected.agent_status === 'blocked') {
-    return
-  }
-  await runJson(['agent', 'send-keys', paneId, 'esc']).catch(() => {})
-  await new Promise(done => setTimeout(done, Number(process.env.HERDR_BRIDGE_NOTICE_MS ?? 500)))
 }
 
 /**
  * The herdr app's form of openWorkerPane: one terminal that runs the worker's
  * line, in the caller's space and tab. Both agents report their state to the
  * app themselves (OSC 7501: Claude Code, and Codex once its update menu is
- * off, measured 2026-12-21 with 0.170.0). The terminal's address is not known
+ * off, measured 2026-12-21 with 0.170.0 and 0.179.0). The terminal's address is not known
  * before it starts, so codex-launch takes it from HC_TERMINAL_ID.
  */
 async function openWorkerTerminal(ctx, ws, { kind, cwd, name, model, permissionMode, herdrId, launch }) {
@@ -1550,7 +1553,6 @@ async function openWorkerTerminal(ctx, ws, { kind, cwd, name, model, permissionM
     store.putWorker({ ...store.getWorker(herdrId), pane_id: paneId, agent_name: agentName })
   }
   const detected = await waitForAgent(paneId, kind, Number(process.env.HERDR_BRIDGE_START_MS ?? 90000))
-  await dismissCodexNotice(paneId, kind, detected)
   return { paneId, agentName, detected }
 }
 

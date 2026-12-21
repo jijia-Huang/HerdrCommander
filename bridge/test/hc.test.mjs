@@ -14,12 +14,15 @@ const TAB = 'tbAAA'
 let terminals
 let calls
 let nextAddress
+/** A Codex that ignores every Enter (something on its screen holds it). */
+let codexIgnoresEnter
 
 function term(address, fields = {}) {
   return { address, state: 'live', name: null, cwd: 'D:\\x', labels: { 'herdr.space': SPACE, 'herdr.tab': TAB, where: 'X / 1' }, status: null, foreground: { name: 'powershell.exe', cwd: 'D:\\x' }, title: '', ...fields }
 }
 
 function reset() {
+  codexIgnoresEnter = false
   calls = []
   nextAddress = 10
   terminals = [
@@ -52,6 +55,13 @@ function answer(method, params) {
     case 'terminal.send':
       // Codex can take hc's Enter as part of a long paste: it stays idle.
       return { started: find(params.terminal)?.status?.app !== 'codex', status: 'idle', turn: 0 }
+    case 'terminal.keys': {
+      const found = find(params.terminal)
+      if (found?.status?.app === 'codex' && params.keys?.[0] === 'enter' && !codexIgnoresEnter) {
+        found.status = { ...found.status, state: 'working' }
+      }
+      return { status: found?.status?.state ?? null }
+    }
     case 'terminal.read':
       return { text: `screen of ${params.terminal}\n`, complete: true, how: 'screen' }
     case 'terminal.kill': {
@@ -200,15 +210,24 @@ test('a Codex worker opens by codex-launch, which takes its address from the ter
   assert.equal(new Store(SPACE).isOwned(out.pane_id), true)
   const send = calls.find(one => one.method === 'terminal.send').params
   assert.equal(send.terminal, out.pane_id)
-  // One Esc closes a startup notice popup before the task is typed; Codex did
-  // not start working on hc's own Enter, so one more Enter follows.
+  // Codex did not start working on hc's own Enter, so one more Enter follows; then it works.
   const keys = calls.filter(one => one.method === 'terminal.keys').map(one => one.params)
-  assert.deepEqual(keys, [{ terminal: out.pane_id, keys: ['esc'] }, { terminal: out.pane_id, keys: ['enter'] }])
-  const order = calls.map(one => one.method === 'terminal.keys' ? one.params.keys[0] : one.method).filter(one => ['esc', 'terminal.send', 'enter'].includes(one))
-  assert.deepEqual(order, ['esc', 'terminal.send', 'enter'])
+  assert.deepEqual(keys, [{ terminal: out.pane_id, keys: ['enter'] }])
   assert.equal(out.job.nudged, true)
+  assert.equal(out.job.status, 'sent')
   const agents = await ops.listAgents(me)
   assert.equal(agents.find(one => one.pane_id === out.pane_id).kind, 'codex')
+})
+
+test('a Codex worker that starts on no Enter is stuck: its job is delivery_unknown with a not_started event, and nothing more is pressed', async () => {
+  codexIgnoresEnter = true
+  const out = await ops.spawn(me, { kind: 'codex', cwd: 'D:\\work', task: 'review the diff' })
+  assert.equal(out.started, true)
+  assert.equal(out.job.status, 'delivery_unknown')
+  assert.match(out.job.error, /did not start working/)
+  assert.deepEqual(out.job.events.map(one => one.type), ['not_started'])
+  assert.deepEqual(calls.filter(one => one.method === 'terminal.keys').map(one => one.params.keys), [['enter']], 'one Enter, then it is the sender\'s to look at')
+  assert.equal(calls.filter(one => one.method === 'terminal.send').length, 1, 'never typed again')
 })
 
 test('closing an owned worker ends its program and removes the terminal', async () => {

@@ -34,6 +34,13 @@ if (group === 'agent' && verb === 'list') {
   reply({ pane: { pane_id: id }, type: 'pane_split' })
 } else if ((group === 'agent' || group === 'pane') && verb === 'read') {
   process.stdout.write(state.readText ?? 'hello from pane\n')
+} else if (group === 'agent' && verb === 'send-keys' && args[3] === 'enter' && !state.ignoresEnter) {
+  // The bridge's extra Enter starts the agent (state.ignoresEnter: something on its screen holds it).
+  for (const one of [...(state.agents ?? []), ...(state.panes ?? [])]) {
+    if (one.pane_id === args[2]) one.agent_status = 'working'
+  }
+  writeFileSync(statePath, JSON.stringify(state))
+  reply({ ok: true, type: 'agent_send-keys' })
 } else if (group === 'agent' && verb === 'explain') {
   process.stdout.write('agent: codex\nstate: idle\n')
 } else {

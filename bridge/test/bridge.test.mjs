@@ -98,6 +98,17 @@ test('send creates a job and prompts the target with its id and result path', as
   assert.match(readFileSync(job.task_path, 'utf8'), /review the diff/)
 })
 
+test('a target that starts on neither its Enter nor one more is stuck: delivery_unknown, a not_started event, never typed again', async () => {
+  arrange({ ignoresEnter: true })
+  const { job } = await ops.send(me, { target: 'wA:p2', body: 'review the diff' })
+  assert.equal(job.status, 'delivery_unknown')
+  assert.equal(job.nudged, true)
+  assert.match(job.error, /did not start working/)
+  assert.deepEqual(job.events.map(one => one.type), ['not_started'])
+  assert.equal(calls().filter(args => args[0] === 'agent' && args[1] === 'prompt').length, 1)
+  assert.deepEqual(calls().filter(args => args[1] === 'send-keys').map(args => args[3]), ['enter'])
+})
+
 test('the task file starts with a UTF-8 BOM so PowerShell 5.1 reads non-ASCII text', async () => {
   const { job } = await ops.send(me, { target: 'wA:p2', body: '列出檔案行數' })
   const bytes = readFileSync(job.task_path)
