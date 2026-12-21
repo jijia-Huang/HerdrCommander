@@ -357,12 +357,26 @@ export function eventText(job: JobRow, event: JobEvent, workers: readonly Worker
     return `${label} could not start: ${event.note ?? ''} Job ${job.jobId} failed.`
   }
   if (event.type === 'not_started') {
-    return `${label} has not started on job ${job.jobId}: ${event.note ?? 'it did not start working'}.${file} Read its screen first; the text is already in its pane, so do not resend blindly. Then SendMessage to ${id} (same job), TaskStop ${id} and start another, or ask the person. Never answer a permission dialog for it.`
+    return `${label} has not started on job ${job.jobId}: ${event.note ?? 'it did not start working'}.${file} ${unstickHint(job.to)} If it shows nothing you can clear, TaskStop ${id} and start another, or ask the person.`
   }
   if (event.type === 'start_blocked') {
     return `${label} is waiting on a prompt in its pane (folder trust, login, …); the person has to answer it there. Job ${job.jobId} goes out once the worker is idle.`
   }
   return null
+}
+
+/**
+ * How the sender clears a worker that did not start, with the herdr app's or
+ * herdr's own CLI by Bash (pane `t7` is a herdr app terminal): look first, then
+ * close a notice popup or send text left in the box. A permission or question
+ * dialog (state blocked) is the person's; the sender never answers it.
+ */
+export function unstickHint(pane: string): string {
+  const app = /^t[0-9a-z]+$/.test(pane)
+  const look = app ? `hc read ${pane}` : `herdr agent read ${pane}`
+  const state = app ? `hc get ${pane}` : `herdr pane get ${pane}`
+  const key = (name: string) => (app ? `hc keys ${pane} ${name}` : `herdr agent send-keys ${pane} ${name}`)
+  return `Look at it with Bash: \`${look}\` (its screen) and \`${state}\` (its state). A notice or popup in the way: \`${key('esc')}\`. The task text still in its input box: \`${key('enter')}\`. Do not type the task again: it is already there. If its state is blocked (a permission or a question), tell the person and press nothing: never answer a permission dialog for it.`
 }
 
 /** Event texts as one message: the sender's plugin prompt, a tool result's note, or a worker's cross-session message to it. */

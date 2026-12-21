@@ -1137,8 +1137,12 @@ describe('pure helpers', () => {
     const [line] = notices('wA:p1', [job], [worker], [], 0).lines
     expect(line).toStartWith('herdr worker herdr-agent-wA-abc123 (pane wA:p9) has not started on job job-1: it did not start working')
     expect(line).toContain('C:/rt/out.md (Read it)')
-    expect(line).toContain('do not resend blindly')
-    expect(line).toContain('Never answer a permission dialog for it.')
+    expect(line).toContain('`herdr agent send-keys wA:p9 esc`')
+    expect(line).toContain('never answer a permission dialog for it')
+    // A herdr app terminal gets the app's CLI.
+    const inApp = notices('wA:p1', [{ ...job, to: 't80' }], [{ ...worker, paneId: 't80' }], [], 0).lines[0]
+    expect(inApp).toContain('`hc read t80`')
+    expect(inApp).toContain('`hc keys t80 enter`')
   })
 
   test('a Claude worker\'s final reply too long for a notice is cut and points to the worker\'s output file', () => {
