@@ -302,7 +302,9 @@ function launchedContext(out: NewWorker): string {
   const id = out.worker.herdr_id
   const answers = out.worker.worker_kind === 'claude'
     ? `Its task, and whatever you SendMessage to ${id} later, reach it by Claude's cross-session messages. Its final reply when it finishes, or a message it sends along the way, comes back to you the same way (a cross-session message from it). You are also told if it stops without a result, or if a message cannot be delivered.`
-    : 'You are told when it completes, with the result file to Read, or if it cannot start.'
+    : out.worker.worker_kind === 'grok'
+      ? 'You are told when it finishes, with its final reply, when it stops without one, or if it cannot start (in a folder Grok has not trusted yet it first waits for the person to trust it).'
+      : 'You are told when it completes, with the result file to Read, or if it cannot start.'
   const ticket = out.ticket
     ? `It works on ticket ${out.ticket} (its messages carry the id, and it keeps the ticket's progress, decisions and lessons): ticket_get ${out.ticket} shows where it stands; a later worker continues the same ticket when its task starts with the line \`ticket: ${out.ticket}\`.`
     : ''

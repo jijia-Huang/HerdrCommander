@@ -1582,3 +1582,67 @@ test('a first send its sender never takes gives up after a while, so the worker\
   assert.match(gaveUp.events.at(-1).note, /waited over 10 min for the session that sent it \(pane wA:p1\)/)
   assert.equal(ops.sendTake(me).items.length, 0, 'nothing of mine to send any more')
 })
+
+// Grok Build workers ---------------------------------------------------------------
+
+const { grokTurn } = await import('../lib/grok.mjs')
+const STOP_HOOK = fileURLToPath(new URL('../stop-hook.mjs', import.meta.url))
+
+/** Runs the plugin's Stop hook as Grok would, in the worker's pane. */
+function grokStop(input, env = {}) {
+  return new Promise((done, failed) => {
+    const child = spawn(process.execPath, [STOP_HOOK], { env: { ...process.env, HERDR_COMMANDER_ROLE: 'worker', HERDR_COMMANDER_KIND: 'grok', HERDR_PANE_ID: 'wA:p9', ...env }, stdio: ['pipe', 'pipe', 'inherit'] })
+    let out = ''
+    child.stdout.on('data', chunk => { out += chunk })
+    child.on('error', failed)
+    child.on('exit', () => done(out))
+    child.stdin.end(JSON.stringify(input))
+  })
+}
+
+async function grokWorker(task = 'review it') {
+  new Store('wA').setLease({ pane_id: 'wA:p1', kind: 'claude' })
+  const grok = await ops.workerNew(me, { kind: 'grok', cwd: dir, task, from_session: 'session-boss', permission_mode: 'acceptEdits' })
+  arrange({ agents: [...AGENTS, { ...NINE, agent: 'grok' }], nextPane: 'wA:p9', spawnAgent: 'grok' })
+  await ops.workerStart(me, { herdr_id: grok.worker.herdr_id })
+  return grok
+}
+
+test('a Grok worker starts as plain grok in the sender\'s permission mode, marked for its Stop hook, and gets its work typed with how to answer', async () => {
+  const grok = await grokWorker()
+  const split = calls().find(args => args[0] === 'pane' && args[1] === 'split')
+  assert.ok(split.includes('HERDR_COMMANDER_KIND=grok'))
+  assert.ok(split.includes('HERDR_COMMANDER_ROLE=worker'))
+  const run = calls().find(args => args[0] === 'pane' && args[1] === 'run')
+  assert.equal(run[3], "& 'grok' '--permission-mode' 'acceptEdits'")
+  const job = new Store('wA').getJob(grok.job.job_id)
+  assert.equal(job.status, 'sent', 'typed: Grok gets no cross-session messages')
+  const typed = prompts('wA:p9')[0][3]
+  assert.match(typed, /\[herdr-job /)
+  assert.match(typed, /write the result in your reply and end your turn/)
+  assert.doesNotMatch(typed, /herdr_job_complete/)
+  const file = readFileSync(job.task_path, 'utf8')
+  assert.match(file, /Keep it current with the bridge's command line: node ".+" ticket-update/)
+  assert.doesNotMatch(file, /SendMessage/)
+})
+
+test('a Grok worker\'s final reply, by the plugin\'s Stop hook, completes its job; a turn with background work in flight only pauses it', async () => {
+  const grok = await grokWorker()
+  const paused = await ops.turnEnd(nine, grokTurn({ last_assistant_message: 'started the server', backgroundTasks: [{ id: 'b1', type: 'shell', status: 'running', command: 'npm run dev' }] }))
+  assert.equal(paused.waiting, true)
+  assert.deepEqual(new Store('wA').getJob(grok.job.job_id).events.at(-1).background, ['shell: npm run dev'])
+  const printed = await grokStop({ hook_event_name: 'Stop', hookEventName: 'stop', session_id: 'g-1', last_assistant_message: 'FULL: two findings', backgroundTasks: [] })
+  assert.equal(printed, '', 'the hook never holds Grok\'s turn')
+  const done = new Store('wA').getJob(grok.job.job_id)
+  assert.deepEqual([done.status, done.completed_via], ['completed', 'answer'])
+  assert.equal(done.events.at(-1).relay, undefined, 'its sender\'s own notices tell it, not a cross-session message')
+  assert.equal(done.messages.at(-1).text, 'FULL: two findings')
+})
+
+test('the Stop hook leaves a Claude worker\'s turn to its mod, and does nothing outside a worker', async () => {
+  const grok = await grokWorker()
+  await grokStop({ last_assistant_message: 'not from grok' }, { HERDR_COMMANDER_KIND: '' })
+  assert.equal(new Store('wA').getJob(grok.job.job_id).status, 'sent')
+  await grokStop({ last_assistant_message: 'not a worker' }, { HERDR_COMMANDER_ROLE: '' })
+  assert.equal(new Store('wA').getJob(grok.job.job_id).status, 'sent')
+})

@@ -79,8 +79,8 @@ export const TOOLS = [
     name: 'herdr_worker_spawn',
     command: 'spawn',
     roles: ['commander'],
-    description: 'Open a new pane beside you and start a worker agent (claude or codex) in it, optionally with a first task (tracked as a job). Requires the commander lease.',
-    inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['claude', 'codex'] }, name: { type: 'string' }, cwd: { type: 'string' }, task: { type: 'string' }, direction: { type: 'string', enum: ['right', 'down'] } }, required: ['kind'], additionalProperties: false },
+    description: 'Open a new pane beside you and start a worker agent (claude, codex, or grok: Grok Build, which Cursor CLI also starts) in it, optionally with a first task (tracked as a job). Requires the commander lease.',
+    inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['claude', 'codex', 'grok'] }, name: { type: 'string' }, cwd: { type: 'string' }, task: { type: 'string' }, direction: { type: 'string', enum: ['right', 'down'] } }, required: ['kind'], additionalProperties: false },
   },
   {
     name: 'herdr_job_get',

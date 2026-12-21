@@ -176,6 +176,18 @@ herdr app（`herdr-app.exe`，底層是 herdr-core，CLI 叫 `hc`）開的 termi
 
 commander 會以 `-s read-only` 啟動，`-WithDashboard` 會在下方開一個 dashboard pane（`↑↓` 選、`f` 聚焦、`x` 中斷並確認、`r`、`q`）。
 
+### Grok Build worker（Cursor CLI）（0.8.0 起）
+
+`subagent_type: herdr-commander:grok-worker`（`herdr_worker_spawn`、Codex commander 的 spawn：`kind: "grok"`）。這台電腦上 `cursor-agent`、`agent`、`grok` 都是 Grok Build，所以這就是 Cursor CLI worker。
+
+- **Grok 沒有 mod**：它會讀 Claude Code 插件，但只跑 skills、commands、agents、hooks、MCP，不跑 `modules`（`register.tsx`）。所以 Grok 不能當 Claude 版那種接管原生工具的 commander；worker 端也沒有 mod 回報一輪的結束。
+- **一輪的結束和最後回覆**：交給這個插件本來就有的 Stop hook（`bridge/stop-hook.mjs`）。Grok 會跑它，hook 看到 `HERDR_COMMANDER_KIND=grok`（開 worker 時帶的 env）就把 `last_assistant_message` 和 `backgroundTasks` 交給 bridge 的 `turnEnd`，跟 Claude worker 的 mod 回報的是同一條路：有回覆就完成 job（`completed_via: answer`），背景工作還在跑就是 `waiting_background`，沒回覆就是「停了沒有回報」。pane 是 `HERDR_PANE_ID`，herdr app 裡用 `HC_TERMINAL_ID`。hook 不會擋 Grok 的這一輪。
+- **開法**：pane 裡直接打 `& 'grok'`，有派工者的權限模式就加 `--permission-mode <mode>`（Grok 的模式名跟 Claude 一樣）。沒有要引號包住的長參數，所以不用像 Codex 那樣繞 `codex-launch`。`HERDR_GROK_COMMAND` 可以換成別的指令（例如 `cursor-agent`）。
+- **送工作**：跟 Codex 一樣打一行 `[herdr-job …]`，完整任務在檔案裡；文字改成「把結果寫在回覆裡、結束這一輪」。沒進入 working 的補 Enter 和卡住判定照 Codex 的規則。
+- **工作單**：Grok 沒有 herdr 的 MCP 工具，工作單說明改成用 bridge 的指令列 `ticket-update`（JSON 參數，可用 `--args-stdin`）。不做「5 分鐘沒寫進度就擋一次」的提醒（那要讀 Claude 的 transcript）。
+- **第一次在某個資料夾**：Grok 會問「Trust this folder?」（狀態 blocked）。bridge 照原本的規則記成 `start_blocked`，請人到那個 pane 回答，回答後任務自動送出；不會用 `--trust` 替人信任。插件的 hook 也要資料夾信任後才會跑。
+- **還沒做**：Grok 當 commander（要另外接 MCP 工具，worker 的消息用 Grok 的 `monitor` 推送）。
+
 ### 一個 workspace 一個 commander
 
 Claude 與 Codex 共用同一份 lease（`<runtime>/<workspace>/lease.json`）。另一個 pane 還活著時，第二個 commander 會被拒；持有者的 pane 消失就自動讓出。

@@ -111,6 +111,9 @@ export function kindOf(terminal) {
   if (app.includes('codex')) {
     return 'codex'
   }
+  if (app.includes('grok')) {
+    return 'grok'
+  }
   return null
 }
 

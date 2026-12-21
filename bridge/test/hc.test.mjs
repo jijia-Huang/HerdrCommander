@@ -48,7 +48,8 @@ function answer(method, params) {
     }
     case 'terminal.run': {
       const address = `t${(nextAddress++).toString(36)}`
-      const app = String(params.argv?.at(-1) ?? '').includes('codex-launch') ? 'codex' : 'claude-code'
+      const line = String(params.argv?.at(-1) ?? '')
+      const app = line.includes('codex-launch') ? 'codex' : line.startsWith("& 'grok'") ? 'grok' : 'claude-code'
       terminals.push(term(address, { labels: params.labels ?? {}, cwd: params.cwd ?? '', status: { app, state: 'idle' } }))
       return { address }
     }
@@ -228,6 +229,24 @@ test('a Codex worker that starts on no Enter is stuck: its job is delivery_unkno
   assert.deepEqual(out.job.events.map(one => one.type), ['not_started'])
   assert.deepEqual(calls.filter(one => one.method === 'terminal.keys').map(one => one.params.keys), [['enter']], 'one Enter, then it is the sender\'s to look at')
   assert.equal(calls.filter(one => one.method === 'terminal.send').length, 1, 'never typed again')
+})
+
+test('a Grok worker opens as plain grok, marked for its Stop hook, gets its task by send, and its final reply (Stop hook, by its terminal address) completes the job', async () => {
+  const out = await ops.spawn(me, { kind: 'grok', cwd: 'D:\\work', task: 'review the diff' })
+  assert.equal(out.started, true)
+  const run = calls.find(one => one.method === 'terminal.run').params
+  assert.equal(run.argv[4], "& 'grok'")
+  assert.equal(run.env.HERDR_COMMANDER_KIND, 'grok')
+  assert.equal(run.env.HERDR_COMMANDER_ROLE, 'worker')
+  const send = calls.find(one => one.method === 'terminal.send').params
+  assert.equal(send.terminal, out.pane_id)
+  assert.match(send.text, /write the result in your reply/)
+  assert.equal(methods().includes('terminal.keys'), false, 'it started on hc\'s own Enter')
+  assert.equal((await ops.listAgents(me)).find(one => one.pane_id === out.pane_id).kind, 'grok')
+  const { grokTurn } = await import('../lib/grok.mjs')
+  const ended = await ops.turnEnd({ from: out.pane_id }, grokTurn({ last_assistant_message: 'no findings' }))
+  assert.equal(ended.completed, true)
+  assert.equal(new Store(SPACE).getJob(out.job.job_id).completed_via, 'answer')
 })
 
 test('closing an owned worker ends its program and removes the terminal', async () => {

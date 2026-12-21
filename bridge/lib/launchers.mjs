@@ -16,7 +16,7 @@ const PARAM_NAME = /^[a-z][a-z0-9_]{0,30}$/
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const PLACEHOLDER = /\{([a-z][a-z0-9_]{0,30})\}/g
 /** Names the built-in worker types use: a launcher's agent types must not shadow them. */
-const RESERVED = new Set(['claude', 'codex'])
+const RESERVED = new Set(['claude', 'codex', 'grok'])
 /** A token typed bare into PowerShell; anything else is single-quoted. */
 const BARE = /^[A-Za-z0-9._:\/\\=+-]+$/
 /** Never in a typed token: PowerShell 5.1 mangles embedded double quotes; control characters end the line. */
