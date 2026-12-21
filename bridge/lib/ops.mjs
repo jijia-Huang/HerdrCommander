@@ -382,10 +382,18 @@ function messagePrompt(job, path, pending) {
  * already-sent box does nothing.
  */
 async function deliver(paneId, kind, text) {
-  await runJson(['agent', 'prompt', paneId, text], { timeoutMs: 15000 })
-  // The herdr app presses Enter itself once the paste is in.
-  if (backend() === 'hc' || (kind !== 'codex' && kind !== 'claude')) {
+  const sent = await runJson(['agent', 'prompt', paneId, text], { timeoutMs: 15000 })
+  if (kind !== 'codex' && kind !== 'claude') {
     return { nudged: false }
+  }
+  if (backend() === 'hc') {
+    // The herdr app presses Enter itself once the paste is in, and says
+    // whether the program started working. Codex can still take that Enter
+    // as part of a long paste (2026-12-21, 0.179.0: the task stayed in the
+    // box, idle, until one more Enter): it gets the same check as in herdr.
+    if (kind === 'claude' || sent?.started === true) {
+      return { nudged: false }
+    }
   }
   for (let i = 0; i < 4; i += 1) {
     await new Promise(done => setTimeout(done, Number(process.env.HERDR_BRIDGE_NUDGE_MS ?? 1000)))
@@ -1503,20 +1511,37 @@ async function openWorkerPane(ctx, ws, { kind, cwd, direction = 'right', name, m
   if (detected) {
     await runJson(['agent', 'rename', paneId, agentName]).catch(() => {})
   }
+  await dismissCodexNotice(paneId, kind, detected)
   return { paneId, agentName, detected }
 }
 
 /**
+ * A fresh Codex can open on a notice popup while it already reports idle
+ * (2026-12-21, 0.179.0: "Your 2026 Codex Recap"); the first task's Enter then
+ * goes to the popup and the task sits unsent in the box. One Esc closes such a
+ * popup and does nothing in an empty prompt box. Not when Codex is blocked:
+ * that dialog is the person's to answer.
+ */
+async function dismissCodexNotice(paneId, kind, detected) {
+  if (kind !== 'codex' || !detected || detected.agent_status === 'blocked') {
+    return
+  }
+  await runJson(['agent', 'send-keys', paneId, 'esc']).catch(() => {})
+  await new Promise(done => setTimeout(done, Number(process.env.HERDR_BRIDGE_NOTICE_MS ?? 500)))
+}
+
+/**
  * The herdr app's form of openWorkerPane: one terminal that runs the worker's
- * line, in the caller's space and tab. Codex reports no state to the app, so
- * the bridge could not tell when it is ready or done: Claude workers only.
+ * line, in the caller's space and tab. Both agents report their state to the
+ * app themselves (OSC 7501: Claude Code, and Codex once its update menu is
+ * off, measured 2026-12-21 with 0.170.0). The terminal's address is not known
+ * before it starts, so codex-launch takes it from HC_TERMINAL_ID.
  */
 async function openWorkerTerminal(ctx, ws, { kind, cwd, name, model, permissionMode, herdrId, launch }) {
-  if (kind !== 'claude') {
-    throw new BridgeError('unsupported', 'Codex workers are not available in the herdr app yet (Codex reports no state to it); use a Claude worker, or herdr itself for Codex')
-  }
   const agentName = workerName(name, kind)
-  const line = launch ? launchLine(launch.argv, claudeArgs(TOOL_ROOT, { model, permissionMode })) : claudeLine(TOOL_ROOT, { model, permissionMode })
+  const line = kind === 'claude'
+    ? (launch ? launchLine(launch.argv, claudeArgs(TOOL_ROOT, { model, permissionMode })) : claudeLine(TOOL_ROOT, { model, permissionMode }))
+    : `& '${process.execPath}' '${CLI_PATH}' codex-launch b64:${Buffer.from(JSON.stringify({ role: 'worker', workspace: ws })).toString('base64')}`
   const env = { HERDR_COMMANDER_ROLE: 'worker', HERDR_COMMANDER_PARENT: ctx.from, ...(launch?.env ?? {}) }
   const paneId = await hc.open({ from: ctx.from, cwd, env, line, name: agentName })
   const store = storeFor(ws)
@@ -1525,6 +1550,7 @@ async function openWorkerTerminal(ctx, ws, { kind, cwd, name, model, permissionM
     store.putWorker({ ...store.getWorker(herdrId), pane_id: paneId, agent_name: agentName })
   }
   const detected = await waitForAgent(paneId, kind, Number(process.env.HERDR_BRIDGE_START_MS ?? 90000))
+  await dismissCodexNotice(paneId, kind, detected)
   return { paneId, agentName, detected }
 }
 
@@ -2463,6 +2489,12 @@ export function codexArgs({ role = 'worker', pane = '', workspace = '' } = {}) {
     '-c', `mcp_servers.herdr_bridge.args=${JSON.stringify(serverArgs)}`,
     '-c', 'memories.generate_memories=false',
     '-c', 'memories.use_memories=false',
+    // The "Update available" menu holds a fresh Codex before it reports any
+    // state (seen 2026-12-21, 0.170.0 → 0.171.0): no one is there to answer it.
+    '-c', 'check_for_update_on_startup=false',
+    // The shared background server would run Codex's commands outside this
+    // pane (the herdr app's own instructions require it for Codex).
+    '--no-daemon',
   ]
   if (role === 'commander') {
     args.push('-s', 'read-only')

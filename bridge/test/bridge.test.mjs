@@ -300,6 +300,8 @@ test('codex args carry the role instructions and the bridge MCP server', () => {
   const serverArgs = JSON.parse(values.find(one => one.startsWith('mcp_servers.herdr_bridge.args=')).split('=').slice(1).join('='))
   assert.deepEqual(serverArgs.slice(1), ['--role', 'commander', '--pane', 'wA:p1', '--workspace', 'wA'])
   assert.ok(values.includes('memories.use_memories=false'))
+  assert.ok(values.includes('check_for_update_on_startup=false'), 'the update menu would hold Codex before it reports any state')
+  assert.ok(args.includes('--no-daemon'))
   assert.deepEqual(args.slice(-2), ['-s', 'read-only'])
   assert.equal(ops.codexArgs({ role: 'worker' }).includes('read-only'), false)
 })

@@ -77,13 +77,20 @@ async function main() {
  */
 async function codexLaunch(ctx, args) {
   const { codexArgs, codexEntry } = await import('./lib/ops.mjs')
-  const { runJson } = await import('./lib/herdr.mjs')
+  const { runJson, backend } = await import('./lib/herdr.mjs')
   const { DASHBOARD_PATH } = await import('./lib/paths.mjs')
   const role = args.role ?? 'commander'
-  const pane = args.pane || ctx.from
+  // In the herdr app the bridge opens the terminal before it knows its address.
+  const inApp = process.env.HERDR_ENV !== '1' && backend() === 'hc'
+  const pane = args.pane || ctx.from || (inApp ? process.env.HC_TERMINAL_ID || '' : '')
   const workspace = args.workspace || ctx.workspace
-  if (process.env.HERDR_ENV !== '1' || !pane) {
+  if ((process.env.HERDR_ENV !== '1' && !inApp) || !pane) {
     process.stderr.write('herdr-codex: not inside a herdr pane; start plain codex instead.\n')
+    return 2
+  }
+  if (inApp && role !== 'worker') {
+    // A Codex commander stays herdr-only for now (its dashboard is a herdr pane split).
+    process.stderr.write('herdr-codex: in the herdr app Codex runs only as a worker; start the commander in herdr.\n')
     return 2
   }
   if (role === 'commander' && args.dashboard) {

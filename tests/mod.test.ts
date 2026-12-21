@@ -55,7 +55,7 @@ describe('inside the herdr app (herdr-core)', () => {
   const HC_ENV = { HC_TERMINAL_ID: 't4', HC_TERMINAL_SOCKET: '\\\\.\\pipe\\herdr-core-x-default.sock', HERDR_BRIDGE_RUNTIME: 'C:/rt' }
   const HERE = { inside: true, host: 'hc', pane: 't4', workspace: 'spX' }
 
-  test('a terminal is a pane: the bridge names its workspace, and Codex workers are not offered', async ($, on) => {
+  test('a terminal is a pane: the bridge names its workspace, and both worker types are offered', async ($, on) => {
     const world = worldOf(on, HC_ENV)
     world.replies.whereami = HERE
     mock.clock(on)
@@ -63,7 +63,7 @@ describe('inside the herdr app (herdr-core)', () => {
 
     expect(world.commands).toEqual(['commander'])
     expect(world.tools).toEqual(['herdr_worker_spawn', ...TICKET_TOOL_NAMES])
-    expect(world.agentTypes).toEqual(['claude-worker'])
+    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker'])
     expect(world.bridge.filter(call => call.command === 'whereami')).toHaveLength(1)
     await $.command.run(command('commander'))
     expect(world.bridge.find(call => call.command === 'claim')?.flags).toEqual(['--pane', 't4', '--workspace', 'spX', '--role', 'plain'])

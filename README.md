@@ -159,7 +159,13 @@ herdr app（`herdr-app.exe`，底層是 herdr-core，CLI 叫 `hc`）開的 termi
 - **讀畫面只讀目前畫面**：hc 讀全螢幕程式（Claude 的 TUI）的歷史，是靠捲動它的畫面（`how: stitched`），正在那個 session 工作的人會看到畫面被捲動。所以 hc 時一律不帶 `lines`，只讀目前畫面；ListAgents 的畫面檔、worker 輸出檔裡的畫面段落都比 herdr 短。
 - **id 判斷**：herdr 的 `w0:p1` 不可能跟原生 id 撞，`t…` 會（例如名字叫 `tester` 的 agent）。hc 時只有真的是一個活著的 terminal 才算 pane。
 - **沒有對應、改成不做事**：`report-agent`、`release-agent`、`report-agent-session`、`report-metadata`、`notification show`（app 自己會讀 Claude 回報的狀態；commander 的 toast 照常）。`agent focus` 回 `unsupported`。
-- **不支援 Codex worker**：Codex 不會把狀態回報給 herdr app（實測 `reported=false`，一開就停在更新提示），bridge 判斷不了它何時好、何時做完，所以 hc 裡拒絕開 Codex worker（`unsupported`），mod 也不註冊 `codex-worker` 類型。Codex commander（`herdr-codex.ps1`、`codex-launch`）照舊只在 herdr 裡能用。
+- **Codex worker（`hc-codex-worker` 分支起支援）**：Codex 自己會用 OSC 7501 回報狀態（`app=codex`，idle／working／done），跟 Claude 一樣由 app 讀，bridge 照 `status.app`／`status.state` 判斷，不用另外接。以前看到的 `reported=false` 是因為 Codex 一開就停在「Update available」選單、還沒開始回報；`codexArgs` 現在帶 `-c check_for_update_on_startup=false`，也帶 hc 說明要求的 `--no-daemon`（不然 Codex 的指令會跑到 hc 外面的共用背景 server）。2026-12-21 用 codex-cli 0.170.0 實測：關掉更新檢查後一開就是 `{app: codex, state: idle}`，送任務後 `working` → `done`。
+  - 開法：`terminal.run` 跑 `codex-launch b64:{role: worker, workspace}`。terminal 的位址要開了才知道，所以 payload 不帶 pane，`codex-launch` 在 hc 裡改用自己的 `HC_TERMINAL_ID`。
+  - 開好之後、送第一個任務前，先按一次 Esc：Codex 0.179.0 一開就跳「Your 2026 Codex Recap」公告，同時已經回報 idle，任務的 Enter 會被公告吃掉。空的輸入框按 Esc 不會怎樣；worker 是 `blocked` 時不按（那是人要回答的對話框）。herdr 裡也一樣做。
+  - 送任務：hc 的 `terminal.send` 會自己按 Enter，但 Codex 偶爾把這個 Enter 當成長段貼上的一部分（實測任務停在輸入框、狀態一直 idle）。所以 hc 回 `started: false` 時，Codex 跟 herdr 一樣等 ~4 秒，沒進入 working 就補一次 Enter；Claude 不補。
+  - 2026-12-21 實機（Tool space，從這個分支的 bridge 開）：三次 `spawn kind=codex`，第一次卡在公告、第二次 Enter 被吃（手動補後都完成），加上 Esc 與補 Enter 之後第三次不用人介入，約 14 秒開好、`herdr_job_complete` 交回結果。
+  - **還沒驗證 `blocked`**：測試機的 Codex 設定不會跳核准，所以沒看到 Codex 等核准時會不會回報 `blocked`。如果不會，worker 停在核准畫面時 bridge 會以為它還在 working。
+  - Codex commander（`herdr-codex.ps1`、`codex-launch` 的 commander 角色）照舊只在 herdr 裡能用（dashboard 要 herdr 的 pane split）；在 hc 裡 `codex-launch` 會拒絕 commander 角色。
 
 ### Codex 當 commander 或 worker
 
@@ -206,8 +212,8 @@ Claude 與 Codex 共用同一份 lease（`<runtime>/<workspace>/lease.json`）�
 ## 測試
 
 ```powershell
-cd D:\tool\HerdrCommander\bridge; node --test test/bridge.test.mjs test/hc.test.mjs   # 70 + 10 項，假 herdr／假 herdr-core pipe，不碰實機
-cd ..; claude plugin validate .; claude plugin test .                            # 63 項；validate 也會檢查 marketplace.json
+cd D:\tool\HerdrCommander\bridge; node --test test/bridge.test.mjs test/hc.test.mjs   # 97 + 10 項，假 herdr／假 herdr-core pipe，不碰實機
+cd ..; claude plugin validate .; claude plugin test .                            # 79 項；validate 也會檢查 marketplace.json
 ```
 
 在 herdr app 的 terminal 裡跑測試時，也先清掉 `HC_*`（`env -u HC_TERMINAL_SOCKET -u HC_TERMINAL_ID -u HC_SCOPE ...`）。bridge 的測試有假 herdr 時一定走 herdr，hc 的測試用自己的假 pipe；清掉是保險，確保任何漏網的呼叫都不會打到使用者正在用的 herdr app。
@@ -229,7 +235,7 @@ cd ..; claude plugin validate .; claude plugin test .                           
 | ⑦ | 能否偽造 Bash／Agent／Monitor 的結果（A 路） | 當時判斷「不行」，**10-05 實測推翻**：`tool.call` hook 自己回 `{ result }`，核心會用工具的 output schema 驗證、交給工具自己的 mapper（Agent、Bash、TaskStop、SendMessage、ListAgents 都實測接受），hook 也在引擎驗 id 之前執行。0.2.0 改為接管原生工具 |
 | ⑧ | node 與 bridge 啟動 | node 22.22，單次 bridge 呼叫約 1.3 秒（大部分是 herdr） |
 | ⑨ | `codex -c developer_instructions`／`mcp_servers` 覆寫 | 生效：Codex worker 會呼叫 `herdr_bridge.herdr_job_complete`。副作用：Codex 提示「-c 需 embedded mode，不使用共用背景 server」，這反而更隔離 |
-| ⑩ | Codex 在 pane 首次進 repo 是否卡 trust | 沒有（D:\tmd\Inanna 已信任） |
+| ⑩ | Codex 在 pane 首次進 repo 是否卡 trust | 沒有（D:\tmd\Inanna 已信任）。2026-12-21 在 herdr app 的新暫存資料夾開 Codex 0.170.0 也沒有跳 trust；卡住的是更新選單，已用 `check_for_update_on_startup=false` 關掉 |
 | ⑪ | `herdr plugin pane open` 能否當 dashboard | 子命令存在（只是沒列在 `herdr --help`），未採用；dashboard 用一般 pane 跑 TUI |
 
 ## 實機驗證紀錄（2026-10-02）

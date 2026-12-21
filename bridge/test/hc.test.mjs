@@ -45,11 +45,13 @@ function answer(method, params) {
     }
     case 'terminal.run': {
       const address = `t${(nextAddress++).toString(36)}`
-      terminals.push(term(address, { labels: params.labels ?? {}, cwd: params.cwd ?? '', status: { app: 'claude-code', state: 'idle' } }))
+      const app = String(params.argv?.at(-1) ?? '').includes('codex-launch') ? 'codex' : 'claude-code'
+      terminals.push(term(address, { labels: params.labels ?? {}, cwd: params.cwd ?? '', status: { app, state: 'idle' } }))
       return { address }
     }
     case 'terminal.send':
-      return { started: true, status: 'idle', turn: 0 }
+      // Codex can take hc's Enter as part of a long paste: it stays idle.
+      return { started: find(params.terminal)?.status?.app !== 'codex', status: 'idle', turn: 0 }
     case 'terminal.read':
       return { text: `screen of ${params.terminal}\n`, complete: true, how: 'screen' }
     case 'terminal.kill': {
@@ -105,6 +107,7 @@ beforeEach(() => {
   delete process.env.HERDR_BRIDGE_HERDR_JS
   delete process.env.HERDR_ENV
   delete process.env.HERDR_COMMANDER_ROLE
+  process.env.HERDR_BRIDGE_NUDGE_MS = '1'
 })
 
 const ops = await import('../lib/ops.mjs')
@@ -184,9 +187,28 @@ test('a Claude worker opens as one terminal beside the caller: its space and tab
   assert.equal(agents.find(one => one.pane_id === out.pane_id).name, out.name)
 })
 
-test('Codex workers are refused in the herdr app, before any terminal opens', async () => {
-  await assert.rejects(ops.spawn(me, { kind: 'codex', cwd: 'D:\\work' }), { code: 'unsupported' })
-  assert.equal(methods().includes('terminal.run'), false)
+test('a Codex worker opens by codex-launch, which takes its address from the terminal, and gets its task once Codex reports', async () => {
+  const out = await ops.spawn(me, { kind: 'codex', cwd: 'D:\\work', task: 'review the diff' })
+  assert.equal(out.started, true)
+  const run = calls.find(one => one.method === 'terminal.run').params
+  const line = run.argv[4]
+  assert.match(line, /codex-launch b64:/)
+  const payload = JSON.parse(Buffer.from(line.split('b64:')[1], 'base64').toString('utf8'))
+  assert.deepEqual(payload, { role: 'worker', workspace: SPACE }, 'no pane: the address is only known once the terminal runs')
+  assert.equal(run.env.HERDR_COMMANDER_ROLE, 'worker')
+  assert.equal(run.labels['herdr.space'], SPACE)
+  assert.equal(new Store(SPACE).isOwned(out.pane_id), true)
+  const send = calls.find(one => one.method === 'terminal.send').params
+  assert.equal(send.terminal, out.pane_id)
+  // One Esc closes a startup notice popup before the task is typed; Codex did
+  // not start working on hc's own Enter, so one more Enter follows.
+  const keys = calls.filter(one => one.method === 'terminal.keys').map(one => one.params)
+  assert.deepEqual(keys, [{ terminal: out.pane_id, keys: ['esc'] }, { terminal: out.pane_id, keys: ['enter'] }])
+  const order = calls.map(one => one.method === 'terminal.keys' ? one.params.keys[0] : one.method).filter(one => ['esc', 'terminal.send', 'enter'].includes(one))
+  assert.deepEqual(order, ['esc', 'terminal.send', 'enter'])
+  assert.equal(out.job.nudged, true)
+  const agents = await ops.listAgents(me)
+  assert.equal(agents.find(one => one.pane_id === out.pane_id).kind, 'codex')
 })
 
 test('closing an owned worker ends its program and removes the terminal', async () => {

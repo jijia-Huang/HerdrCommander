@@ -130,8 +130,6 @@ const inFlight = new Map<string, InFlight>()
 let briefedRole: Role | null = null
 /** This process's herdr pane from its environment, null outside herdr; undefined until read. */
 let paneEnv: Gate | null | undefined
-/** Which herdr this process runs in, once envPane has found it: `hc` is the herdr app. */
-let paneHost: 'herdr' | 'hc' | null = null
 /** When a herdr app lookup last failed (envPane asks again after HC_RETRY_MS). */
 let hcFailedAt: number | null = null
 const HC_RETRY_MS = 30000
@@ -199,7 +197,6 @@ async function envPane($: EngineInterface): Promise<Gate | null> {
     const paneId = (await $.env.get('HERDR_PANE_ID')) ?? ''
     const workspaceId = (await $.env.get('HERDR_WORKSPACE_ID')) ?? paneId.split(':')[0] ?? ''
     paneEnv = paneId !== '' && workspaceId !== '' ? { inHerdr: true, paneId, workspaceId, role } : null
-    paneHost = paneEnv ? 'herdr' : null
     return paneEnv
   }
   if (!(await $.env.get('HC_TERMINAL_ID'))) {
@@ -215,7 +212,6 @@ async function envPane($: EngineInterface): Promise<Gate | null> {
     return null
   }
   paneEnv = here.inside && here.pane && here.workspace ? { inHerdr: true, paneId: here.pane, workspaceId: here.workspace, role } : null
-  paneHost = paneEnv ? 'hc' : null
   return paneEnv
 }
 
@@ -887,10 +883,6 @@ export const register: Register = (on, rawOptions) => {
     await registerTicketTools($)
     if (options.takeover && role !== 'worker') {
       for (const spec of AGENT_SPECS) {
-        if (paneHost === 'hc' && spec.name === 'codex-worker') {
-          // Codex reports no state to the herdr app: the bridge refuses Codex workers there.
-          continue
-        }
         await $.agent.register({ name: spec.name, description: spec.description, prompt: spec.prompt }).catch(() => null)
       }
       await cachedLaunchers($)
