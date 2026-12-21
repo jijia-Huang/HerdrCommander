@@ -420,7 +420,11 @@ describe('Agent, SendMessage, TaskStop through herdr', () => {
     const ran = await $.tool.call(CALLS.stop as never)
     expect(ran.result).toEqual({ message: 'Stopped herdr worker herdr-agent-wA-abc123 (Ctrl+C) and closed its pane wA:p9.', task_id: 'herdr-agent-wA-abc123', task_type: 'herdr_agent' })
     expect(checks).toEqual([])
-    expect((await $.tool.call({ tool: 'TaskStop', task_id: 'b7x2k1' } as never)).result).toBe('native')
+    // Not a herdr id: the mod lets it through to the native tool, which meets the
+    // ordinary permission check (here this test's own `ask`; how the engine then
+    // settles an `ask` no one can answer is not the mod's to test).
+    await $.tool.call({ tool: 'TaskStop', task_id: 'b7x2k1' } as never)
+    expect(checks).toEqual(['TaskStop'])
     expect(world.bridge.filter(call => call.command === 'stop').length).toBe(1)
     world.failures.stop = { code: 'not_owned', message: 'wA:p2 was not started by this pane' }
     expect((await $.tool.call({ tool: 'TaskStop', task_id: 'wA:p2' } as never)).deny).toContain('not_owned')
