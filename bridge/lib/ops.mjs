@@ -1780,8 +1780,10 @@ function ticketGuide(job) {
   }
   const cli = softly(() => tickets.refreshShim()) ?? CLI_PATH
   if (worker.worker_kind === 'grok') {
-    // Grok has no herdr tools: the bridge's command line does the same.
-    return `This work is ticket ${id}. Keep it current with the bridge's command line: node "${cli}" ticket-update, its arguments one JSON object such as {"id":"${id}","progress":"..."} (as one argument, or on stdin with --args-stdin, which keeps quotes and non-ASCII text intact): progress (overwritten: what is done, where you are stuck, what is next), decision and lesson (each one appended), status 卡住 with a reason, or 待確認 when you think it is done (with progress). ticket-get with {"id":"${id}"} shows it; ticket-list finds others (read any, change only your own).`
+    // Grok has no herdr tools, and each run of the bridge's command line asks the person
+    // (seen 2026-12-21: a one-word task held 5 minutes on it). The bridge keeps the
+    // ticket itself: every reply of the worker goes into its log.
+    return `This work is ticket ${id}. The bridge records your replies in it: you do not update it yourself.`
   }
   const tool = worker.worker_kind === 'codex' ? 'the ticket_update tool (MCP server herdr_bridge)' : 'the ticket_update tool (mcp__herdr-commander__ticket_update)'
   return `This work is ticket ${id}. Keep it current with ${tool}: progress (overwritten: what is done, where you are stuck, what is next), decision and lesson (each one appended), status 卡住 with a reason, or 待確認 when you think it is done (with progress). ticket_get shows it; ticket_list finds others (read any, change only your own). Without those tools: node "${cli}" ticket-get, ticket-list, ticket-update (JSON args).`

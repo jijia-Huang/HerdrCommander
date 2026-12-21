@@ -184,8 +184,10 @@ commander 會以 `-s read-only` 啟動，`-WithDashboard` 會在下方開一個 
 - **一輪的結束和最後回覆**：交給這個插件本來就有的 Stop hook（`bridge/stop-hook.mjs`）。Grok 會跑它，hook 看到 `HERDR_COMMANDER_KIND=grok`（開 worker 時帶的 env）就把 `last_assistant_message` 和 `backgroundTasks` 交給 bridge 的 `turnEnd`，跟 Claude worker 的 mod 回報的是同一條路：有回覆就完成 job（`completed_via: answer`），背景工作還在跑就是 `waiting_background`，沒回覆就是「停了沒有回報」。pane 是 `HERDR_PANE_ID`，herdr app 裡用 `HC_TERMINAL_ID`。hook 不會擋 Grok 的這一輪。
 - **開法**：pane 裡直接打 `& 'grok'`，有派工者的權限模式就加 `--permission-mode <mode>`（Grok 的模式名跟 Claude 一樣）。沒有要引號包住的長參數，所以不用像 Codex 那樣繞 `codex-launch`。`HERDR_GROK_COMMAND` 可以換成別的指令（例如 `cursor-agent`）。
 - **送工作**：跟 Codex 一樣打一行 `[herdr-job …]`，完整任務在檔案裡；文字改成「把結果寫在回覆裡、結束這一輪」。沒進入 working 的補 Enter 和卡住判定照 Codex 的規則。
-- **工作單**：Grok 沒有 herdr 的 MCP 工具，工作單說明改成用 bridge 的指令列 `ticket-update`（JSON 參數，可用 `--args-stdin`）。不做「5 分鐘沒寫進度就擋一次」的提醒（那要讀 Claude 的 transcript）。
+- **工作單**：Grok 沒有 herdr 的 MCP 工具；叫它用 bridge 的指令列更新，每次都會停下來問人能不能執行（2026-12-21 實測：一個只要回一個字的任務卡了 5 分鐘）。所以只告訴它「bridge 會把你的回覆記進工作單，不用自己更新」：它的每個回覆本來就會寫進工作單的紀錄，狀態由 commander 決定。也不做「5 分鐘沒寫進度就擋一次」的提醒。
 - **第一次在某個資料夾**：Grok 會問「Trust this folder?」（狀態 blocked）。bridge 照原本的規則記成 `start_blocked`，請人到那個 pane 回答，回答後任務自動送出；不會用 `--trust` 替人信任。插件的 hook 也要資料夾信任後才會跑。
+- **已知限制**：一輪被取消（例如人拒絕了權限詢問）時 Grok 不跑 Stop hook，所以派工者不會收到「停了沒有回報」；job 停在 `sent`，畫面和 ListAgents 看得到它閒著。另外使用者全域 hook（例如 `orca-status`）在 Grok 裡逾時會讓每次工具呼叫多等 10 秒。
+- **2026-12-21 實機**（herdr app，Grok Build 2.0.25，從這個分支的 bridge 開，Stop hook 用暫時的 `~/.grok/hooks` 檔指向分支）：`worker-new`＋`worker-start` 約 54 秒開好並送出任務；第一輪 Grok 照當時的工作單說明去跑 `ticket-update`，停在權限詢問（因此改掉了工作單說明）；拒絕後補送一則訊息，Grok 回 `PONG`，Stop hook 交給 `turnEnd`，job `completed`（`via: answer`），工作單紀錄也有「回報：PONG」。
 - **還沒做**：Grok 當 commander（要另外接 MCP 工具，worker 的消息用 Grok 的 `monitor` 推送）。
 
 ### 一個 workspace 一個 commander
@@ -224,8 +226,8 @@ Claude 與 Codex 共用同一份 lease（`<runtime>/<workspace>/lease.json`）�
 ## 測試
 
 ```powershell
-cd D:\tool\HerdrCommander\bridge; node --test test/bridge.test.mjs test/hc.test.mjs   # 97 + 10 項，假 herdr／假 herdr-core pipe，不碰實機
-cd ..; claude plugin validate .; claude plugin test .                            # 79 項；validate 也會檢查 marketplace.json
+cd D:\tool\HerdrCommander\bridge; node --test test/bridge.test.mjs test/hc.test.mjs   # 101 + 12 項，假 herdr／假 herdr-core pipe，不碰實機
+cd ..; claude plugin validate .; claude plugin test .                            # 81 項；validate 也會檢查 marketplace.json
 ```
 
 在 herdr app 的 terminal 裡跑測試時，也先清掉 `HC_*`（`env -u HC_TERMINAL_SOCKET -u HC_TERMINAL_ID -u HC_SCOPE ...`）。bridge 的測試有假 herdr 時一定走 herdr，hc 的測試用自己的假 pipe；清掉是保險，確保任何漏網的呼叫都不會打到使用者正在用的 herdr app。

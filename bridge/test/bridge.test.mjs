@@ -1622,7 +1622,7 @@ test('a Grok worker starts as plain grok in the sender\'s permission mode, marke
   assert.match(typed, /write the result in your reply and end your turn/)
   assert.doesNotMatch(typed, /herdr_job_complete/)
   const file = readFileSync(job.task_path, 'utf8')
-  assert.match(file, /Keep it current with the bridge's command line: node ".+" ticket-update/)
+  assert.match(file, /The bridge records your replies in it: you do not update it yourself\./)
   assert.doesNotMatch(file, /SendMessage/)
 })
 
