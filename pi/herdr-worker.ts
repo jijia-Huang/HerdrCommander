@@ -5,7 +5,7 @@
 // - Messages: the bridge puts each one (the task, a SendMessage) as a file in this pane's inbox
 //   folder; this extension takes it and gives it to pi as a user message (pi.sendUserMessage),
 //   as a steer when pi is busy. Nothing is typed into the pane.
-// - Each run's end, final reply, background agents still running and what started the run go to
+// - Each run's end, final reply, background agents and shell jobs still running and what started the run go to
 //   the bridge (turnEnd, by bridge/stop-hook.mjs), as a Claude worker's mod reports them.
 // - In the herdr app (HC_TERMINAL_ID) pi's state goes to the app by OSC 7501 (app=pi), which is how
 //   the bridge sees it started, is working or waits for the person. PiKit's hc-agent-state does
@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 const STOP_HOOK = join(dirname(fileURLToPath(import.meta.url)), "..", "bridge", "stop-hook.mjs");
 const STATE_OWNER = Symbol.for("hc-agent-state.owner");
 const WORKER_OWNER = Symbol.for("herdr-commander.pi-worker.owner");
+const SHELL_COUNT = Symbol.for("pi-background.running");
 const POLL_MS = 400;
 
 /** A pane's address as a folder name (the bridge names the inbox the same way). */
@@ -87,7 +88,18 @@ export default function (pi) {
   let origins = new Set();
   // Background agents and workflows still running (pi-subagents' events).
   const background = new Map();
+  // How many shell jobs pi-background still runs (bg_run, or a bash it moved to the background): its own count.
+  let shellCount = null;
   let timer = null;
+
+  /** What is still running and will wake pi when it ends. */
+  function inFlight() {
+    let shells = 0;
+    try {
+      shells = Number(shellCount?.()) || 0;
+    } catch {}
+    return [...background.values(), ...(shells > 0 ? [`background shell jobs: ${shells}`] : [])];
+  }
 
   function claim(key) {
     if (!globalThis[key]) globalThis[key] = me;
@@ -144,6 +156,9 @@ export default function (pi) {
   pi.on("session_start", async (event, ctx) => {
     if (ctx?.mode !== "tui" || !claim(WORKER_OWNER)) return;
     main = true;
+    // Kept from here: each copy of pi-background, a subagent's too, puts its own count in this global when it loads.
+    const count = globalThis[SHELL_COUNT];
+    shellCount = typeof count === "function" ? count : null;
     active = ctx?.isIdle?.() === false;
     if (inbox) {
       try {
@@ -242,7 +257,7 @@ export default function (pi) {
       started_at: runAt || Date.now(),
       prompt_at: Math.max(promptAt, runAt) || undefined,
       origins: [...origins],
-      background: [...background.values()],
+      background: inFlight(),
     };
     runAt = 0;
     promptAt = 0;

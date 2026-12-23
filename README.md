@@ -19,7 +19,7 @@ claude plugin install herdr-commander@herdr-commander
 
 裝好後所有 Claude session 都會載入它，但**不在 herdr 裡時完全不生效**（每個 hook 都先檢查 `HERDR_ENV`／`HERDR_PANE_ID`）。
 
-更新：版本號在 `.claude-plugin/plugin.json`（目前 `0.9.1`）。**只有改了版本號，`claude plugin update` 才會更新**；更新後在 session 內跑 `/reload-plugins`。
+更新：版本號在 `.claude-plugin/plugin.json`（目前 `0.9.2`）。**只有改了版本號，`claude plugin update` 才會更新**；更新後在 session 內跑 `/reload-plugins`。
 
 ```powershell
 claude plugin update herdr-commander@herdr-commander
@@ -208,8 +208,8 @@ commander 會以 `-s read-only` 啟動，`-WithDashboard` 會在下方開一個 
   - 是不是被取消（Esc → `stopped_without_answer`，reason `aborted`）或出錯（reason `error: …`）。Grok 沒辦法回報被取消，pi 可以。
   - 這一輪何時開始、最後一則訊息何時送到（插話的那一輪也算這個 job）。
   - 是誰開始這一輪：`herdr`、人打字（`composer`），或背景結果（`task-notification`）。
-  - 還在跑的背景 agent（pi-subagents 的 `subagents:created`、`completed`、`failed` 和 workflow 事件）。
-- **背景 subagent**：pi 開了背景 agent 就結束這一輪時，job 先記成 `waiting_background`。背景結果叫醒 pi，那一輪的回覆才完成 job。pi-background 的背景 shell 沒有事件可以追，那種情況靠 `lateAnswer`（背景結果開始的一輪，`task-notification`）。
+  - 還在跑的背景 agent（pi-subagents 的 `subagents:created`、`completed`、`failed` 和 workflow 事件），以及背景 shell 的數量（pi-background 的 `Symbol.for("pi-background.running")`；每份 pi-background 載入時都會蓋掉它，所以主 session 一啟動就先記住自己那份）。
+- **背景 subagent、背景 shell**：pi 開了背景 agent 或背景 shell（`bg_run`，或跑太久被 pi-background 移到背景的 `bash`）就結束這一輪時，job 先記成 `waiting_background`。背景結果叫醒 pi，那一輪的回覆才完成 job。本來就一直跑的（例如 server）會讓 job 一直停在 `waiting_background`，跟 Claude worker 一樣，由派工者判斷。沒算到的（pi-background 改了這個 symbol，或使用別的背景套件）只剩 `lateAnswer`，但那時派工者的 mod 可能已經停止輪詢，要到下次派工或傳訊息才會看到。
 - **狀態**：在 herdr app 裡用 OSC 7501（`app=pi`）回報 idle、working、done，以及 blocked（`ui_prompt_start`、`ui_prompt_end`，例如 automode 或提問的對話框）。PiKit 的 `hc-agent-state` 也會報，兩邊靠 `Symbol.for("hc-agent-state.owner")`，誰先搶到誰報。
 - **pi 自己的 subagent 不會干擾**：只有這個 process 第一個 TUI session（`Symbol.for("herdr-commander.pi-worker.owner")`）會收訊息、回報。pi-subagents 的子 session 就算也載入這個 extension，也什麼都不做。
 - **工作單**：pi 看不到工作單說明。它的回覆照樣記進工作單紀錄，狀態由 commander 決定。
@@ -222,6 +222,7 @@ commander 會以 `-s read-only` 啟動，`-WithDashboard` 會在下方開一個 
   - 提問對話框 → hc 狀態 `blocked`。
   - `/new`、`/reload` 之後照樣收訊息、回報。
   - `stop` 會關掉 pane，inbox 資料夾一起刪。
+- **2026-12-23 背景 shell 實機**（0.9.2）：`bg_run`、逾時被移到背景的 `bash`、先跑過 subagent 又 `bg_kill` 一個再 `bg_run`，三種都是先 `waiting_background`，結果回來後才 `completed`。機器很慢時 pi 可能超過 90 秒才開好，會記成 `start_failed`（`HERDR_BRIDGE_START_MS` 可以放長）。
 - **沒測**：從 Claude 的 `Agent`／`SendMessage`／`TaskStop` 一路走到 pi 的完整流程（mod 只有單元測試，實機是直接叫 bridge）；herdr 本身（不是 app）的 backend。`pane.agent === 'pi'` 要看 herdr 自己的 pi 整合怎麼回報。
 
 ### 一個 workspace 一個 commander

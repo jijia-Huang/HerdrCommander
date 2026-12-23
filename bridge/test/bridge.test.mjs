@@ -1740,6 +1740,50 @@ test('a pi run that left background agents running pauses its job; the run their
   assert.deepEqual([job.status, job.messages.at(-1).text], ['completed', 'FULL: 3 callers'])
 })
 
+test('the pi extension reports shell jobs pi-background still runs, by the main session\'s own count', async () => {
+  const worker = await piWorker()
+  const COUNT = Symbol.for('pi-background.running')
+  const saved = { ...process.env }
+  const handlers = {}
+  const pi = { on: (name, fn) => { handlers[name] = fn }, events: { on() {} }, sendUserMessage() {} }
+  const ctx = { mode: 'tui', isIdle: () => true, sessionManager: { getBranch: () => branch } }
+  const branch = []
+  let running = 1
+  const run = async (text, messageType) => {
+    handlers.before_agent_start({ messageType })
+    handlers.agent_start({}, ctx)
+    branch.push({ type: 'message', message: { role: 'assistant', content: text, stopReason: 'stop' } })
+    handlers.agent_settled({}, ctx)
+    for (let i = 0; i < 100; i += 1) {
+      const job = new Store('wA').getJob(worker.job.job_id)
+      if (job.messages?.at(-1)?.text === text && job.events.at(-1).type !== 'message') return job
+      await new Promise(done => setTimeout(done, 50))
+    }
+    throw new Error('no report: ' + text)
+  }
+  try {
+    Object.assign(process.env, { HERDR_COMMANDER_ROLE: 'worker', HERDR_COMMANDER_KIND: 'pi', HERDR_PANE_ID: 'wA:p9' })
+    delete process.env.HC_TERMINAL_ID
+    delete process.env.HERDR_PI_INBOX
+    globalThis[COUNT] = () => running
+    const { default: extension } = await import('../../pi/herdr-worker.ts')
+    extension(pi)
+    await handlers.session_start({ reason: 'startup' }, ctx)
+    globalThis[COUNT] = () => 0 // a subagent's copy of pi-background loads
+    let job = await run('started the tests')
+    assert.equal(job.status, 'sent')
+    assert.deepEqual([job.events.at(-1).type, job.events.at(-1).background], ['waiting_background', ['background shell jobs: 1']])
+    running = 0
+    job = await run('FULL: all passed', 'custom')
+    assert.equal(job.status, 'completed')
+  } finally {
+    handlers.session_shutdown?.({ reason: 'new' })
+    delete globalThis[COUNT]
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]
+    Object.assign(process.env, saved)
+  }
+})
+
 test('a pi run that failed is reported with its error', async () => {
   const worker = await piWorker()
   await piStop({ kind: 'pi', reason: 'error: 429 rate limited', aborted: false, answer: '' })
