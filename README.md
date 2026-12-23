@@ -19,7 +19,7 @@ claude plugin install herdr-commander@herdr-commander
 
 裝好後所有 Claude session 都會載入它，但**不在 herdr 裡時完全不生效**（每個 hook 都先檢查 `HERDR_ENV`／`HERDR_PANE_ID`）。
 
-更新：版本號在 `.claude-plugin/plugin.json`（目前 `0.4.0`）。**只有改了版本號，`claude plugin update` 才會更新**；更新後在 session 內跑 `/reload-plugins`。
+更新：版本號在 `.claude-plugin/plugin.json`（目前 `0.9.0`）。**只有改了版本號，`claude plugin update` 才會更新**；更新後在 session 內跑 `/reload-plugins`。
 
 ```powershell
 claude plugin update herdr-commander@herdr-commander
@@ -189,6 +189,39 @@ commander 會以 `-s read-only` 啟動，`-WithDashboard` 會在下方開一個 
 - **已知限制**：一輪被取消（例如人拒絕了權限詢問）時 Grok 不跑 Stop hook，所以派工者不會收到「停了沒有回報」；job 停在 `sent`，畫面和 ListAgents 看得到它閒著。另外使用者全域 hook（例如 `orca-status`）在 Grok 裡逾時會讓每次工具呼叫多等 10 秒。
 - **2026-12-21 實機**（herdr app，Grok Build 2.0.25，從這個分支的 bridge 開，Stop hook 用暫時的 `~/.grok/hooks` 檔指向分支）：`worker-new`＋`worker-start` 約 54 秒開好並送出任務；第一輪 Grok 照當時的工作單說明去跑 `ticket-update`，停在權限詢問（因此改掉了工作單說明）；拒絕後補送一則訊息，Grok 回 `PONG`，Stop hook 交給 `turnEnd`，job `completed`（`via: answer`），工作單紀錄也有「回報：PONG」。
 - **還沒做**：Grok 當 commander（要另外接 MCP 工具，worker 的消息用 Grok 的 `monitor` 推送）。
+
+### pi worker（0.9.0 起）
+
+`subagent_type: herdr-commander:pi-worker`（`herdr_worker_spawn`、Codex commander 的 spawn：`kind: "pi"`）。pi 是 `@earendil-works/pi-coding-agent`，帶使用者自己的 pi 套件和模型。
+
+目標：Claude 派 pi 跟派 Claude worker 一樣順，pi 也不用多懂任何東西。對 pi 來說，派工者的話就是一則普通的使用者訊息，它的最後回覆就是交回去的結果。沒有 `[herdr-job …]` 那行、沒有任務檔、不多任何 tool。
+
+- **開法**：`& 'pi' '-e' '<插件>\pi\herdr-worker.ts' '--append-system-prompt' '<插件>\pi\worker-prompt.md'`。env 帶 `HERDR_COMMANDER_KIND=pi`、`HERDR_PI_INBOX`。`HERDR_PI_COMMAND` 可以換指令。
+  - `worker-prompt.md` 只有幾行：你是被另一個 agent 叫來幫忙的，它的話會以使用者訊息到你這裡，你每一輪的最後回覆會交回給它，要做決定就在回覆裡問。
+- **送訊息**（任務、之後的 `SendMessage`）：不打字進 pane。bridge 把訊息本身（沒有工作單說明）寫成 `<runtime>\.pi-inbox\<pane>\*.json`，extension 每 0.4 秒取走並刪掉，用 `pi.sendUserMessage` 交給 pi。
+  - pi 正在做事時用 steer：在目前的 tool 跑完後插進去。
+  - 沒有長度限制，也不用補 Enter。
+  - 15 秒內沒被取走（`HERDR_BRIDGE_PI_ACK_MS`），job 記成 `delivery_unknown`（`PI_STUCK_NOTE`），不重送。訊息留在 inbox，pi 再起來時會拿到。
+  - inbox 資料夾是 extension 啟動時建的。沒有這個資料夾（例如 pi 不是用這個 extension 開的），就照 Grok 的方式打字送。
+- **一輪的結束**：extension 在 `agent_settled`（pi 不會自己再跑下去了）把這一輪交給 `bridge/stop-hook.mjs`，再交給 `turnEnd`，跟 Claude worker 的 mod 回報走同一條路。交出的內容包括：
+  - 最後回覆。
+  - 是不是被取消（Esc → `stopped_without_answer`，reason `aborted`）或出錯（reason `error: …`）。Grok 沒辦法回報被取消，pi 可以。
+  - 這一輪何時開始、最後一則訊息何時送到（插話的那一輪也算這個 job）。
+  - 是誰開始這一輪：`herdr`、人打字（`composer`），或背景結果（`task-notification`）。
+  - 還在跑的背景 agent（pi-subagents 的 `subagents:created`、`completed`、`failed` 和 workflow 事件）。
+- **背景 subagent**：pi 開了背景 agent 就結束這一輪時，job 先記成 `waiting_background`。背景結果叫醒 pi，那一輪的回覆才完成 job。pi-background 的背景 shell 沒有事件可以追，那種情況靠 `lateAnswer`（背景結果開始的一輪，`task-notification`）。
+- **狀態**：在 herdr app 裡用 OSC 7501（`app=pi`）回報 idle、working、done，以及 blocked（`ui_prompt_start`、`ui_prompt_end`，例如 automode 或提問的對話框）。PiKit 的 `hc-agent-state` 也會報，兩邊靠 `Symbol.for("hc-agent-state.owner")`，誰先搶到誰報。
+- **pi 自己的 subagent 不會干擾**：只有這個 process 第一個 TUI session（`Symbol.for("herdr-commander.pi-worker.owner")`）會收訊息、回報。pi-subagents 的子 session 就算也載入這個 extension，也什麼都不做。
+- **工作單**：pi 看不到工作單說明。它的回覆照樣記進工作單紀錄，狀態由 commander 決定。
+- **2026-12-23 實機**（herdr app，pi 1.11.0，gpt-6-astra，從這個分支的 bridge 開）：
+  - `worker-start` 11 秒開好。
+  - 任務從 inbox 進去，回 `PONG`，job `completed`（`delivered_as: text`）。
+  - `ping -n 8` 做到一半插話「最後加上 STEERED」，只完成一次，回覆 `8 replies came back. STEERED`。
+  - Esc 取消 → `stopped_without_answer`（`aborted`）。
+  - 背景 Explore 先回「Started…」→ `waiting_background`，結果回來後才 `completed`，回覆是檔案內容。
+  - 提問對話框 → hc 狀態 `blocked`。
+  - `stop` 會關掉 pane。
+- **沒測**：herdr 本身（不是 app）的 backend。`pane.agent === 'pi'` 要看 herdr 自己的 pi 整合怎麼回報。
 
 ### 一個 workspace 一個 commander
 

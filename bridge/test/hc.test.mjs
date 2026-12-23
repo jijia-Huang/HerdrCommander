@@ -253,7 +253,7 @@ test('a pi worker opens as pi with the plugin\'s extension, gets its task by sen
   const out = await ops.spawn(me, { kind: 'pi', cwd: 'D:\\work', task: 'review the diff' })
   assert.equal(out.started, true)
   const run = calls.find(one => one.method === 'terminal.run').params
-  assert.match(run.argv[4], /^& 'pi' '-e' '.+herdr-worker\.ts'$/)
+  assert.match(run.argv[4], /^& 'pi' '-e' '.+herdr-worker\.ts' '--append-system-prompt' '.+worker-prompt\.md'$/)
   assert.equal(run.env.HERDR_COMMANDER_KIND, 'pi')
   assert.match(calls.find(one => one.method === 'terminal.send').params.text, /write the result in your reply/)
   assert.equal((await ops.listAgents(me)).find(one => one.pane_id === out.pane_id).kind, 'pi')

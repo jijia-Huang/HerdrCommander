@@ -1,7 +1,7 @@
 // node --test test/  (runs against test/fake-herdr.mjs, never the real herdr)
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, test } from 'node:test'
@@ -1654,13 +1654,14 @@ async function piWorker(task = 'review it') {
   return worker
 }
 
-test('a pi worker starts as pi with the plugin\'s pi extension, marked for it, and gets its work typed with how to answer', async () => {
+test('a pi worker without its extension running (no inbox) gets its work typed with how to answer', async () => {
   const worker = await piWorker()
   const split = calls().find(args => args[0] === 'pane' && args[1] === 'split')
   assert.ok(split.includes('HERDR_COMMANDER_KIND=pi'))
   const run = calls().find(args => args[0] === 'pane' && args[1] === 'run')
-  assert.match(run[3], /^& 'pi' '-e' '.+[\\/]pi[\\/]herdr-worker\.ts'$/)
-  assert.ok(existsSync(run[3].match(/'-e' '(.+)'$/)[1]), 'the extension it names is there')
+  const [, extension, prompt] = run[3].match(/^& 'pi' '-e' '(.+[\\/]pi[\\/]herdr-worker\.ts)' '--append-system-prompt' '(.+[\\/]pi[\\/]worker-prompt\.md)'$/)
+  assert.ok(existsSync(extension) && existsSync(prompt), 'the extension and prompt it names are there')
+  assert.ok(split.some(one => one.startsWith('HERDR_PI_INBOX=')))
   const job = new Store('wA').getJob(worker.job.job_id)
   assert.equal(job.status, 'sent')
   const typed = prompts('wA:p9')[0][3]
@@ -1680,6 +1681,61 @@ test('a pi worker\'s run end, by its extension, completes its job; a cancelled o
   job = new Store('wA').getJob(worker.job.job_id)
   assert.deepEqual([job.status, job.completed_via], ['completed', 'answer'])
   assert.equal(job.messages.at(-1).text, 'FULL: no findings')
+})
+
+/** Stands in for the pi extension: takes each message from the pane's inbox, as pi would. */
+function piTaker(pane = 'wA:p9') {
+  const inbox = ops.piInbox(pane)
+  mkdirSync(inbox, { recursive: true })
+  const taken = []
+  const timer = setInterval(() => {
+    for (const name of readdirSync(inbox).filter(one => one.endsWith('.json')).sort()) {
+      taken.push(JSON.parse(readFileSync(join(inbox, name), 'utf8')).text)
+      unlinkSync(join(inbox, name))
+    }
+  }, 20)
+  return { taken, stop: () => clearInterval(timer) }
+}
+
+test('a pi worker gets its task and later messages through its extension\'s inbox, as the message itself: nothing typed, no job line', async () => {
+  const taker = piTaker()
+  try {
+    const worker = await piWorker('review the diff')
+    assert.deepEqual(taker.taken, ['review the diff'])
+    assert.equal(prompts('wA:p9').length, 0, 'nothing typed into the pane')
+    assert.equal(new Store('wA').getJob(worker.job.job_id).status, 'sent')
+    assert.ok(!ops.piInbox('wA:p9').includes(join(runtimeRoot(), 'wA')), 'not in a workspace folder')
+    assert.ok(!readdirSync(runtimeRoot()).filter(one => /^[A-Za-z0-9_-]+$/.test(one)).includes('.pi-inbox'))
+    await ops.route(me, { to: worker.worker.herdr_id, text: 'also check the tests' })
+    assert.deepEqual(taker.taken, ['review the diff', 'also check the tests'])
+  } finally {
+    taker.stop()
+  }
+})
+
+test('a pi worker that does not take its message in time: the job is marked stuck, never resent', async () => {
+  process.env.HERDR_BRIDGE_PI_ACK_MS = '150'
+  try {
+    mkdirSync(ops.piInbox('wA:p9'), { recursive: true })
+    const worker = await piWorker()
+    const job = new Store('wA').getJob(worker.job.job_id)
+    assert.equal(job.status, 'delivery_unknown')
+    assert.equal(job.error, ops.PI_STUCK_NOTE)
+    assert.equal(readdirSync(ops.piInbox('wA:p9')).length, 1, 'it waits there for pi')
+  } finally {
+    delete process.env.HERDR_BRIDGE_PI_ACK_MS
+  }
+})
+
+test('a pi run that left background agents running pauses its job; the run their result starts completes it', async () => {
+  const worker = await piWorker()
+  await piStop({ kind: 'pi', reason: 'answer', answer: 'started an Explore agent', background: ['Explore: find the callers'], origins: ['herdr'], started_at: Date.now() })
+  let job = new Store('wA').getJob(worker.job.job_id)
+  assert.equal(job.events.at(-1).type, 'waiting_background')
+  assert.deepEqual(job.events.at(-1).background, ['Explore: find the callers'])
+  await piStop({ kind: 'pi', reason: 'answer', answer: 'FULL: 3 callers', background: [], origins: ['task-notification'], started_at: Date.now() })
+  job = new Store('wA').getJob(worker.job.job_id)
+  assert.deepEqual([job.status, job.messages.at(-1).text], ['completed', 'FULL: 3 callers'])
 })
 
 test('a pi run that failed is reported with its error', async () => {

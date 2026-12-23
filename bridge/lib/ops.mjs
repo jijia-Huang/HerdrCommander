@@ -3,7 +3,7 @@
 // `byUser` is set only by the Claude mod's panel buttons (a person pressed
 // them); model-driven calls (MCP, the mod's tools) never set it.
 import { randomBytes } from 'node:crypto'
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 import * as hc from './hc.mjs'
@@ -12,6 +12,7 @@ import { getLauncher, launchLine, listLaunchers, resolveLaunch } from './launche
 import { BridgeError, CLI_PATH, CODEX_DIR, MCP_PATH, TOOL_ROOT, isInstalledCopy, runtimeRoot } from './paths.mjs'
 import { Store, newId } from './store.mjs'
 import * as tickets from './tickets.mjs'
+import { inboxName } from './pi.mjs'
 
 export const SOURCE = 'herdr-commander'
 const PANE_ID = /^w[A-Za-z0-9]+:p[A-Za-z0-9]+$/
@@ -400,6 +401,9 @@ function messagePrompt(job, path, pending) {
  * guessing at keys.
  */
 async function deliver(paneId, kind, text) {
+  if (kind === 'pi' && existsSync(piInbox(paneId))) {
+    return deliverToPi(paneId, text)
+  }
   const sent = await runJson(['agent', 'prompt', paneId, text], { timeoutMs: 15000 })
   if (!WORKER_KINDS.includes(kind)) {
     return { nudged: false }
@@ -435,6 +439,37 @@ async function deliver(paneId, kind, text) {
 
 /** Why a job is marked stuck (deliver's `stuck`): what the sender is told. */
 export const STUCK_NOTE = 'it did not start working after the text went in and one more Enter: its screen may show a popup or a dialog, or the text may still sit in its input box'
+
+/** Why a pi worker's job is marked stuck: its extension did not take the message. */
+export const PI_STUCK_NOTE = 'pi did not take the message from its inbox: pi may have quit or be stuck starting; it takes the message when it runs again'
+
+/** The folder a pi worker's extension (pi/herdr-worker.ts) takes its messages from; it makes the folder when it starts. */
+export function piInbox(paneId) {
+  // Not a workspace name (runtimeWorkspaces): it starts with a dot.
+  return join(runtimeRoot(), '.pi-inbox', inboxName(paneId))
+}
+
+/**
+ * A pi worker's message: a file in its inbox, which its extension gives to pi
+ * as a user message (a steer while pi is busy) and removes. Nothing is typed,
+ * so no length limit and no Enter to press. Stuck when it is not taken in time.
+ */
+async function deliverToPi(paneId, text) {
+  const dir = piInbox(paneId)
+  mkdirSync(dir, { recursive: true })
+  const name = `${Date.now().toString().padStart(15, '0')}-${randomBytes(3).toString('hex')}`
+  const path = join(dir, `${name}.json`)
+  writeFileSync(join(dir, `${name}.tmp`), JSON.stringify({ text }), 'utf8')
+  renameSync(join(dir, `${name}.tmp`), path)
+  const deadline = Date.now() + Number(process.env.HERDR_BRIDGE_PI_ACK_MS ?? 15000)
+  while (Date.now() < deadline) {
+    if (!existsSync(path)) {
+      return { nudged: false }
+    }
+    await new Promise(done => setTimeout(done, 200))
+  }
+  return { nudged: false, stuck: existsSync(path), note: PI_STUCK_NOTE }
+}
 
 /**
  * The most text typed straight into a pane. `herdr agent prompt` gets the text
@@ -510,7 +545,11 @@ async function deliverJob(store, job, paneId, kind) {
   // A typed line stays one line: the ticket's id only, its guide in the task file.
   const short = ticketTag(job, false)
   const content = tag + (first ? [job.body, ...pending.map(one => one.text)].join('\n\n') : pending.map(one => one.text).join('\n\n'))
-  const direct = isClaudeWorker(job, paneId, kind) ? directText(content) : null
+  // A pi worker gets the message itself, as a user message: no ticket guide, no job line.
+  const piText = kind === 'pi' && existsSync(piInbox(paneId))
+    ? (first ? [job.body, ...pending.map(one => one.text)] : pending.map(one => one.text)).join('\n\n')
+    : null
+  const direct = piText ?? (isClaudeWorker(job, paneId, kind) ? directText(content) : null)
   if (first) {
     writeFileSync(next.task_path, `${BOM}${jobTaskFile(next, pending, ticketGuide(job))}`, 'utf8')
     text = direct ?? `${short}${jobPrompt(next)}`
@@ -528,13 +567,13 @@ async function deliverJob(store, job, paneId, kind) {
     messages: (next.messages ?? []).map(one => (one.from === 'sender' ? { ...one, delivered: true } : one)),
   }
   try {
-    const { nudged, stuck } = await deliver(paneId, kind, text)
+    const { nudged, stuck, note = STUCK_NOTE } = await deliver(paneId, kind, text)
     next.status = 'sent'
     next.nudged = nudged
     delete next.error
     if (stuck) {
       // The text is in the pane: never resend it; the sender looks and decides.
-      next = withEvent({ ...next, status: 'delivery_unknown', error: STUCK_NOTE }, 'not_started', { note: STUCK_NOTE })
+      next = withEvent({ ...next, status: 'delivery_unknown', error: note }, 'not_started', { note })
     }
   } catch (error) {
     // The text may have reached the pane; never resend automatically.
@@ -1479,13 +1518,14 @@ export function grokLine({ permissionMode } = {}) {
 
 /**
  * The line that starts a pi worker (the pi coding agent) with this plugin's pi extension, which
- * reports each run's end to the bridge and pi's state to the herdr app. No quoted payload: its
- * work comes as typed jobs. pi has no permission modes of the sender's kind. HERDR_PI_COMMAND
- * names another command.
+ * takes its messages from its inbox folder, reports each run's end to the bridge and pi's state
+ * to the herdr app, and a few lines of system prompt (pi/worker-prompt.md: who its replies go
+ * to). pi has no permission modes of the sender's kind. HERDR_PI_COMMAND names another command.
  */
 export function piLine(root = TOOL_ROOT) {
   const command = process.env.HERDR_PI_COMMAND || 'pi'
-  return `& ${[command, '-e', join(root, 'pi', 'herdr-worker.ts')].map(one => `'${String(one).replaceAll("'", "''")}'`).join(' ')}`
+  const args = [command, '-e', join(root, 'pi', 'herdr-worker.ts'), '--append-system-prompt', join(root, 'pi', 'worker-prompt.md')]
+  return `& ${args.map(one => `'${String(one).replaceAll("'", "''")}'`).join(' ')}`
 }
 
 /** The line a worker of `kind` starts by (not a launcher's: those start Claude workers). */
@@ -1504,7 +1544,10 @@ function kindLine(kind, { model, permissionMode, launch, payload }) {
 
 /** What a worker's pane gets in its environment for its kind: the Stop hook tells a Grok or pi worker by it. */
 function kindEnv(kind) {
-  return kind === 'grok' || kind === 'pi' ? { HERDR_COMMANDER_KIND: kind } : {}
+  if (kind === 'pi') {
+    return { HERDR_COMMANDER_KIND: 'pi', HERDR_PI_INBOX: join(runtimeRoot(), '.pi-inbox') }
+  }
+  return kind === 'grok' ? { HERDR_COMMANDER_KIND: 'grok' } : {}
 }
 
 /** What a Claude worker's line takes after `claude` (or after a launcher's command, which passes it on). */

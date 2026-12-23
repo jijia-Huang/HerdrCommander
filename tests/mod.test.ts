@@ -1215,7 +1215,7 @@ describe('launchers', () => {
     expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker', 'pi-worker'])
     await clock.advance(10)
     expect(world.bridge.filter(call => call.command === 'launchers')).toHaveLength(1)
-    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker', 'skillpool-h5-slot', 'skillpool-inanna-slot'])
+    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker', 'pi-worker', 'skillpool-h5-slot', 'skillpool-inanna-slot'])
   })
 
   test('the bridge\'s last listing is read at the start, so the types are there before the background listing', async ($, on) => {
@@ -1228,7 +1228,7 @@ describe('launchers', () => {
     })
     await $.session.start(SESSION)
     expect(read.map(path => path.replace(/\\/g, '/'))).toEqual(['C:/rt/launchers.json'])
-    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker', 'skillpool-h5-slot', 'skillpool-inanna-slot'])
+    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker', 'pi-worker', 'skillpool-h5-slot', 'skillpool-inanna-slot'])
     expect(world.bridge.some(call => call.command === 'launchers')).toBe(false)
   })
 

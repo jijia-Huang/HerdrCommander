@@ -1,18 +1,33 @@
 // A pi worker of herdr-commander (pi: @earendil-works/pi-coding-agent). The bridge starts pi with
-// `-e <this file>` in a worker pane, with HERDR_COMMANDER_ROLE=worker and HERDR_COMMANDER_KIND=pi.
+// `-e <this file>` in a worker pane, with HERDR_COMMANDER_ROLE=worker, HERDR_COMMANDER_KIND=pi and
+// HERDR_PI_INBOX. To pi a job is just a user message, and its final reply is what goes back:
 //
-// - Each run's end and final reply go to the bridge (turnEnd, by bridge/stop-hook.mjs), as a Claude
-//   worker's mod reports them: pi runs no Claude Code hooks.
+// - Messages: the bridge puts each one (the task, a SendMessage) as a file in this pane's inbox
+//   folder; this extension takes it and gives it to pi as a user message (pi.sendUserMessage),
+//   as a steer when pi is busy. Nothing is typed into the pane.
+// - Each run's end, final reply, background agents still running and what started the run go to
+//   the bridge (turnEnd, by bridge/stop-hook.mjs), as a Claude worker's mod reports them.
 // - In the herdr app (HC_TERMINAL_ID) pi's state goes to the app by OSC 7501 (app=pi), which is how
-//   the bridge tells the worker started, is working or waits for the person. PiKit's hc-agent-state
-//   does the same: whichever loads first reports, the other stays quiet.
+//   the bridge sees it started, is working or waits for the person. PiKit's hc-agent-state does
+//   the same: the first one to claim the shared owner reports, the other stays quiet.
+//
+// Only the first interactive (TUI) session of the process does any of this: pi's own subagents,
+// which may load this extension too, never report or take messages.
 // @ts-nocheck
 import { spawn } from "node:child_process";
+import { mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const STOP_HOOK = join(dirname(fileURLToPath(import.meta.url)), "..", "bridge", "stop-hook.mjs");
-const OWNER = Symbol.for("hc-agent-state.owner");
+const STATE_OWNER = Symbol.for("hc-agent-state.owner");
+const WORKER_OWNER = Symbol.for("herdr-commander.pi-worker.owner");
+const POLL_MS = 400;
+
+/** A pane's address as a folder name (the bridge names the inbox the same way). */
+export function inboxName(pane) {
+  return String(pane).replace(/[^A-Za-z0-9._-]/g, "_");
+}
 
 function clean(text) {
   return String(text ?? "")
@@ -35,7 +50,7 @@ function textOf(message) {
 }
 
 /** What this run said last, and how it ended: the assistant messages after `from` on the branch. */
-function lastAnswer(entries, from) {
+export function lastAnswer(entries, from) {
   const said = entries.slice(from).filter((entry) => entry?.type === "message" && entry.message?.role === "assistant");
   const last = said.at(-1)?.message;
   const answer = [...said].reverse().map((entry) => textOf(entry.message)).find((text) => text !== "") ?? "";
@@ -54,25 +69,33 @@ function reportTurn(turn) {
 export default function (pi) {
   const worker = process.env.HERDR_COMMANDER_ROLE === "worker" && process.env.HERDR_COMMANDER_KIND === "pi";
   if (!worker) return;
+  const pane = process.env.HC_TERMINAL_ID || process.env.HERDR_PANE_ID || "";
+  const inbox = process.env.HERDR_PI_INBOX && pane ? join(process.env.HERDR_PI_INBOX, inboxName(pane)) : "";
   const inHc = !!process.env.HC_TERMINAL_ID;
   const me = {};
 
-  let tui = false;
+  let main = false; // this instance is the worker's own interactive session
   let active = false;
   let turns = 0;
   let waiting = 0;
   let waitingMsg = "";
   let last = "";
+  // The run in progress: where it starts on the branch, when, what started it, its latest message from the bridge.
   let runFrom = 0;
+  let runAt = 0;
+  let promptAt = 0;
+  let origins = new Set();
+  // Background agents and workflows still running (pi-subagents' events).
+  const background = new Map();
+  let timer = null;
 
-  function mine() {
-    if (!inHc || !tui) return false;
-    if (!globalThis[OWNER]) globalThis[OWNER] = me;
-    return globalThis[OWNER] === me;
+  function claim(key) {
+    if (!globalThis[key]) globalThis[key] = me;
+    return globalThis[key] === me;
   }
 
   function send(force = false) {
-    if (!mine()) return;
+    if (!main || !inHc || !claim(STATE_OWNER)) return;
     const state = waiting > 0 ? "blocked" : active ? "working" : turns > 0 ? "done" : "idle";
     let rec = `state=${state}:app=pi`;
     if (state === "blocked" && waitingMsg) rec += `:msg=${waitingMsg}`;
@@ -83,33 +106,116 @@ export default function (pi) {
     } catch {}
   }
 
+  /** Takes what the bridge left in the inbox, oldest first, and gives it to pi. */
+  function takeInbox() {
+    if (!inbox) return;
+    let names = [];
+    try {
+      names = readdirSync(inbox).filter((name) => name.endsWith(".json")).sort();
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const path = join(inbox, name);
+      let text = "";
+      try {
+        text = String(JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")).text ?? "");
+        unlinkSync(path);
+      } catch {
+        continue;
+      }
+      if (text.trim() === "") continue;
+      promptAt = Date.now();
+      origins.add("herdr");
+      try {
+        if (active) pi.sendUserMessage(text, { deliverAs: "steer" });
+        else pi.sendUserMessage(text);
+        active = true;
+      } catch {}
+    }
+  }
+
   pi.on("session_start", async (_event, ctx) => {
-    if (ctx?.mode !== "tui") return;
-    tui = true;
+    if (ctx?.mode !== "tui" || !claim(WORKER_OWNER)) return;
+    main = true;
     active = ctx?.isIdle?.() === false;
+    if (inbox) {
+      try {
+        mkdirSync(inbox, { recursive: true });
+      } catch {}
+      if (!timer) {
+        timer = setInterval(takeInbox, POLL_MS);
+        timer.unref?.();
+      }
+    }
     send(true);
   });
 
+  pi.on("session_shutdown", () => {
+    if (timer) clearInterval(timer);
+    timer = null;
+    // An empty inbox goes with pi; one still holding a message stays for the next start.
+    if (main && inbox) {
+      try {
+        rmdirSync(inbox);
+      } catch {}
+    }
+  });
+
   pi.on("ui_prompt_start", (event) => {
+    if (!main) return;
     waiting += 1;
     waitingMsg = clean(event?.title || event?.kind);
     send();
   });
 
   pi.on("ui_prompt_end", () => {
+    if (!main) return;
     waiting = Math.max(0, waiting - 1);
     if (waiting === 0) waitingMsg = "";
     send();
   });
 
+  pi.on("input", (event) => {
+    if (!main) return;
+    if (event?.source === "interactive") origins.add("composer");
+  });
+
+  pi.on("before_agent_start", (event) => {
+    if (!main) return;
+    // A run that a background agent's or job's result started (a custom message), not a person.
+    if (event?.messageType === "custom") origins.add("task-notification");
+  });
+
   pi.on("agent_start", (_event, ctx) => {
-    if (!active) runFrom = ctx?.sessionManager?.getBranch?.()?.length ?? 0;
+    if (!main) return;
+    if (!runAt) {
+      runFrom = ctx?.sessionManager?.getBranch?.()?.length ?? 0;
+      runAt = Date.now();
+    }
     active = true;
     send();
   });
 
+  const track = (event) => {
+    if (!main || !event?.id) return;
+    if (event.isBackground === true && (event.depth ?? 1) === 1) {
+      background.set(event.id, [event.type, event.description].filter(Boolean).join(": ") || String(event.id));
+    }
+  };
+  const untrack = (event) => {
+    if (event?.id) background.delete(event.id);
+  };
+  pi.events.on("subagents:created", track);
+  pi.events.on("subagents:completed", untrack);
+  pi.events.on("subagents:failed", untrack);
+  pi.events.on("subagents:workflow_started", (run) => {
+    if (main && run?.id) background.set(run.id, `workflow: ${run.name || run.id}`);
+  });
+  pi.events.on("subagents:workflow_settled", untrack);
+
   pi.on("agent_settled", (event, ctx) => {
-    if (ctx?.isIdle?.() !== true) return;
+    if (!main || ctx?.isIdle?.() !== true) return;
     active = false;
     turns += 1;
     send();
@@ -117,6 +223,19 @@ export default function (pi) {
     const { answer, stopReason, error } = lastAnswer(entries, Math.min(runFrom, entries.length));
     const aborted = event?.aborted === true || stopReason === "aborted";
     const reason = aborted ? "aborted" : stopReason === "error" ? `error: ${clean(error) || "unknown"}` : "answer";
-    reportTurn({ kind: "pi", reason, aborted, answer: reason === "answer" ? answer : "" });
+    const turn = {
+      kind: "pi",
+      reason,
+      aborted,
+      answer: reason === "answer" ? answer : "",
+      started_at: runAt || Date.now(),
+      prompt_at: Math.max(promptAt, runAt) || undefined,
+      origins: [...origins],
+      background: [...background.values()],
+    };
+    runAt = 0;
+    promptAt = 0;
+    origins = new Set();
+    reportTurn(turn);
   });
 }
