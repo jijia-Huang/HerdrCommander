@@ -97,6 +97,8 @@ const SESSION_RETRY_MS = 5000
 const SESSION_RETRY_FOR_MS = 300000
 /** The sender's send-take / send-done calls; a lost send-done leaves its job "sending" until it times out. */
 const SEND_CALL_TIMEOUT_MS = 30000
+/** worker-start: the bridge waits up to 240 s for the agent (startWaitMs), then sends the first message. */
+const START_CALL_TIMEOUT_MS = 360000
 
 // Module state (a reload starts it over; $.state keeps the rest).
 let pollTimer: Timer | null = null
@@ -289,7 +291,7 @@ async function agentsNow($: EngineInterface): Promise<AgentRow[]> {
 /** Starts the pane of a recorded worker in the background, sends it its task, then keeps watching. */
 function startWorker($: EngineInterface, herdrId: string): void {
   later($, async () => {
-    await bridge($, 'worker-start', { herdr_id: herdrId }, false, 200000).catch(() => null)
+    await bridge($, 'worker-start', { herdr_id: herdrId }, false, START_CALL_TIMEOUT_MS).catch(() => null)
     await sendPending($).catch(() => null)
     await ensurePolling($)
     await runTick($)
@@ -311,7 +313,7 @@ function launchedContext(out: NewWorker): string {
     ? `It works on ticket ${out.ticket} (its messages carry the id, and it keeps the ticket's progress, decisions and lessons): ticket_get ${out.ticket} shows where it stands; a later worker continues the same ticket when its task starts with the line \`ticket: ${out.ticket}\`.`
     : ''
   return [
-    `herdr: ${id} runs as a herdr worker in its own visible pane (a separate session, not an in-process subagent); the pane opens in the background, up to ~90 s.`,
+    `herdr: ${id} runs as a herdr worker in its own visible pane (a separate session, not an in-process subagent); the pane opens in the background, usually within ~90 s (pi can take a few minutes on a slow machine).`,
     ...(ticket ? [ticket] : []),
     `Its outputFile is a short Markdown log the herdr bridge keeps (the task, every message both ways, and the worker's latest screen on each Read): Read it whenever you like, whatever the line above says about the file.`,
     `${answers} SendMessage to ${id} gives it more on the same job; TaskStop ends it and closes its pane.`,

@@ -32,6 +32,15 @@ const OPEN_JOB = new Set(['sent', 'delivery_unknown', 'pending', 'sending', 'und
  * over 60 s, and the worker's mod keeps reporting for longer (register.tsx).
  */
 const SESSION_WAIT_MS = 180000
+
+/**
+ * How long a new worker's agent may take to come up. pi loads all its packages
+ * first: usually ~11 s, but over 100 s on a slow machine (measured 2026-12-23).
+ * The mod's call of worker-start (hooks/register.tsx) must outlast it.
+ */
+export function startWaitMs(kind) {
+  return Number(process.env.HERDR_BRIDGE_START_MS ?? (kind === 'pi' ? 240000 : 90000))
+}
 /** How long a send the sender's mod took may go without its result before its job is undeliverable. */
 const SEND_WAIT_MS = 60000
 /**
@@ -1637,7 +1646,7 @@ async function openWorkerPane(ctx, ws, { kind, cwd, direction = 'right', name, m
   // launcher's command stands for `claude` and passes the rest on to it.
   const line = kindLine(kind, { model, permissionMode, launch, payload: { role: 'worker', pane: paneId, workspace: ws } })
   await runJson(['pane', 'run', paneId, line])
-  const detected = await waitForAgent(paneId, kind, Number(process.env.HERDR_BRIDGE_START_MS ?? 90000))
+  const detected = await waitForAgent(paneId, kind, startWaitMs(kind))
   if (detected) {
     await runJson(['agent', 'rename', paneId, agentName]).catch(() => {})
   }
@@ -1661,7 +1670,7 @@ async function openWorkerTerminal(ctx, ws, { kind, cwd, name, model, permissionM
   if (herdrId) {
     store.putWorker({ ...store.getWorker(herdrId), pane_id: paneId, agent_name: agentName })
   }
-  const detected = await waitForAgent(paneId, kind, Number(process.env.HERDR_BRIDGE_START_MS ?? 90000))
+  const detected = await waitForAgent(paneId, kind, startWaitMs(kind))
   return { paneId, agentName, detected }
 }
 
@@ -1673,7 +1682,7 @@ export async function spawn(ctx, { kind = 'claude', name, cwd, task, direction =
   }
   const { paneId, agentName, detected } = await openWorkerPane(ctx, ws, { kind, cwd: cwd || process.cwd(), direction, name })
   if (!detected) {
-    return { pane_id: paneId, name: agentName, started: false, error: `no ${kind} agent detected in ${paneId} within 90s (check the pane for a trust or login prompt)` }
+    return { pane_id: paneId, name: agentName, started: false, error: `no ${kind} agent detected in ${paneId} within ${startWaitMs(kind) / 1000}s (check the pane for a trust or login prompt)` }
   }
   const out = { pane_id: paneId, name: agentName, started: true }
   if (detected.agent_status === 'blocked') {
@@ -1703,7 +1712,7 @@ function samePath(a, b) {
 /**
  * Records a herdr worker and its first job, and returns at once: the herdr id,
  * the output file. The pane is opened by worker-start, which the caller runs
- * in the background (it can take up to ~90 s while the agent starts).
+ * in the background (it can take up to startWaitMs while the agent starts).
  * `forbid_cwd`: refuse that folder (herdr_worker_spawn is for other folders).
  * `from_session`: the caller's Claude session (its mod's), so a Claude worker's
  * messages go by Claude's cross-session messages; `permission_mode`: the
@@ -2196,7 +2205,7 @@ export async function workerStart(ctx, { herdr_id: herdrId }) {
     // What the pane shows says why (a launcher that exited with an error, a prompt).
     const tail = await runText(['pane', 'read', paneId, '--source', 'recent-unwrapped', '--lines', '15']).then(text => text.replace(/\s+$/, '')).catch(() => '')
     const by = worker.launcher ? ` (started by launcher ${worker.launcher})` : ''
-    return failWith('failed', 'start_failed', `no ${worker.worker_kind} agent detected in ${paneId}${by} within 90s (check the pane for a trust or login prompt)${tail ? `; the pane's last lines:\n${tail}` : ''}`)
+    return failWith('failed', 'start_failed', `no ${worker.worker_kind} agent detected in ${paneId}${by} within ${startWaitMs(worker.worker_kind) / 1000}s (check the pane for a trust or login prompt)${tail ? `; the pane's last lines:\n${tail}` : ''}`)
   }
   if (detected.agent_status === 'blocked') {
     return failWith('blocked', 'start_blocked', `${paneId} is waiting on a prompt (folder trust, login, ...); the person must answer it in that pane. The task goes out once the worker is idle.`)

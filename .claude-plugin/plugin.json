@@ -1,6 +1,6 @@
 {
   "name": "herdr-commander",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "description": "Inside herdr, or a terminal of the herdr app (herdr-core): Claude's own Agent (herdr worker types), SendMessage, TaskStop, ListAgents and Read go through herdr panes; commander pane, lifecycle, notifications via herdr-bridge. Outside both it does nothing",
   "author": { "name": "jijiahuang" },
   "types": "./types/index.d.ts",

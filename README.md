@@ -19,7 +19,7 @@ claude plugin install herdr-commander@herdr-commander
 
 裝好後所有 Claude session 都會載入它，但**不在 herdr 裡時完全不生效**（每個 hook 都先檢查 `HERDR_ENV`／`HERDR_PANE_ID`）。
 
-更新：版本號在 `.claude-plugin/plugin.json`（目前 `0.9.2`）。**只有改了版本號，`claude plugin update` 才會更新**；更新後在 session 內跑 `/reload-plugins`。
+更新：版本號在 `.claude-plugin/plugin.json`（目前 `0.9.3`）。**只有改了版本號，`claude plugin update` 才會更新**；更新後在 session 內跑 `/reload-plugins`。
 
 ```powershell
 claude plugin update herdr-commander@herdr-commander
@@ -222,7 +222,7 @@ commander 會以 `-s read-only` 啟動，`-WithDashboard` 會在下方開一個 
   - 提問對話框 → hc 狀態 `blocked`。
   - `/new`、`/reload` 之後照樣收訊息、回報。
   - `stop` 會關掉 pane，inbox 資料夾一起刪。
-- **2026-12-23 背景 shell 實機**（0.9.2）：`bg_run`、逾時被移到背景的 `bash`、先跑過 subagent 又 `bg_kill` 一個再 `bg_run`，三種都是先 `waiting_background`，結果回來後才 `completed`。機器很慢時 pi 可能超過 90 秒才開好，會記成 `start_failed`（`HERDR_BRIDGE_START_MS` 可以放長）。
+- **2026-12-23 背景 shell 實機**（0.9.2）：`bg_run`、逾時被移到背景的 `bash`、先跑過 subagent 又 `bg_kill` 一個再 `bg_run`，三種都是先 `waiting_background`，結果回來後才 `completed`。當時機器很慢，pi 超過 100 秒才開好，所以 0.9.3 起 pi 的啟動上限是 240 秒（其他 worker 90 秒，`HERDR_BRIDGE_START_MS` 可以改）。
 - **沒測**：從 Claude 的 `Agent`／`SendMessage`／`TaskStop` 一路走到 pi 的完整流程（mod 只有單元測試，實機是直接叫 bridge）；herdr 本身（不是 app）的 backend。`pane.agent === 'pi'` 要看 herdr 自己的 pi 整合怎麼回報。
 
 ### 一個 workspace 一個 commander

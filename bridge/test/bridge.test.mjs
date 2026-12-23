@@ -1784,6 +1784,17 @@ test('the pi extension reports shell jobs pi-background still runs, by the main 
   }
 })
 
+test('pi gets longer to start than the others, and HERDR_BRIDGE_START_MS sets it for all', () => {
+  const saved = process.env.HERDR_BRIDGE_START_MS
+  assert.equal(ops.startWaitMs('pi'), Number(saved))
+  delete process.env.HERDR_BRIDGE_START_MS
+  try {
+    assert.deepEqual(['pi', 'claude', 'codex', 'grok'].map(ops.startWaitMs), [240000, 90000, 90000, 90000])
+  } finally {
+    process.env.HERDR_BRIDGE_START_MS = saved
+  }
+})
+
 test('a pi run that failed is reported with its error', async () => {
   const worker = await piWorker()
   await piStop({ kind: 'pi', reason: 'error: 429 rate limited', aborted: false, answer: '' })
