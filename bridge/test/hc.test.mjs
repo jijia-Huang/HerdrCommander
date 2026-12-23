@@ -49,7 +49,7 @@ function answer(method, params) {
     case 'terminal.run': {
       const address = `t${(nextAddress++).toString(36)}`
       const line = String(params.argv?.at(-1) ?? '')
-      const app = line.includes('codex-launch') ? 'codex' : line.startsWith("& 'grok'") ? 'grok' : 'claude-code'
+      const app = line.includes('codex-launch') ? 'codex' : line.startsWith("& 'grok'") ? 'grok' : line.startsWith("& 'pi'") ? 'pi' : 'claude-code'
       terminals.push(term(address, { labels: params.labels ?? {}, cwd: params.cwd ?? '', status: { app, state: 'idle' } }))
       return { address }
     }
@@ -247,6 +247,19 @@ test('a Grok worker opens as plain grok, marked for its Stop hook, gets its task
   const ended = await ops.turnEnd({ from: out.pane_id }, grokTurn({ last_assistant_message: 'no findings' }))
   assert.equal(ended.completed, true)
   assert.equal(new Store(SPACE).getJob(out.job.job_id).completed_via, 'answer')
+})
+
+test('a pi worker opens as pi with the plugin\'s extension, gets its task by send, and its run end (by its terminal address) completes the job', async () => {
+  const out = await ops.spawn(me, { kind: 'pi', cwd: 'D:\\work', task: 'review the diff' })
+  assert.equal(out.started, true)
+  const run = calls.find(one => one.method === 'terminal.run').params
+  assert.match(run.argv[4], /^& 'pi' '-e' '.+herdr-worker\.ts'$/)
+  assert.equal(run.env.HERDR_COMMANDER_KIND, 'pi')
+  assert.match(calls.find(one => one.method === 'terminal.send').params.text, /write the result in your reply/)
+  assert.equal((await ops.listAgents(me)).find(one => one.pane_id === out.pane_id).kind, 'pi')
+  const { piTurn } = await import('../lib/pi.mjs')
+  const ended = await ops.turnEnd({ from: out.pane_id }, piTurn({ reason: 'answer', answer: 'no findings' }))
+  assert.equal(ended.completed, true)
 })
 
 test('closing an owned worker ends its program and removes the terminal', async () => {

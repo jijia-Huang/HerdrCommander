@@ -307,15 +307,16 @@ function isClaude(kind) {
 
 /**
  * The worker kinds whose final reply of a turn is their result: Claude (its mod
- * reports the turn) and Grok Build (this plugin's Stop hook, which Grok runs
- * from Claude Code plugins, reports it: stop-hook.mjs). Codex hands in by tool.
+ * reports the turn), Grok Build (this plugin's Stop hook, which Grok runs
+ * from Claude Code plugins, reports it: stop-hook.mjs) and pi (its extension
+ * pi/herdr-worker.ts runs that hook). Codex hands in by tool.
  */
 function answersInReply(kind) {
-  return kind === 'claude' || kind === 'grok'
+  return kind === 'claude' || kind === 'grok' || kind === 'pi'
 }
 
 /** The worker kinds the bridge starts. Grok Build is also what `cursor-agent` (Cursor CLI) starts here. */
-export const WORKER_KINDS = ['claude', 'codex', 'grok']
+export const WORKER_KINDS = ['claude', 'codex', 'grok', 'pi']
 
 /** Claude worker jobs complete by the final answer of a turn; these carry the result in messages. */
 function viaMessages(job) {
@@ -1476,9 +1477,34 @@ export function grokLine({ permissionMode } = {}) {
   return `& ${[command, ...args].map(one => `'${String(one).replaceAll("'", "''")}'`).join(' ')}`
 }
 
-/** What a worker's pane gets in its environment for its kind: the Stop hook tells a Grok worker by it. */
+/**
+ * The line that starts a pi worker (the pi coding agent) with this plugin's pi extension, which
+ * reports each run's end to the bridge and pi's state to the herdr app. No quoted payload: its
+ * work comes as typed jobs. pi has no permission modes of the sender's kind. HERDR_PI_COMMAND
+ * names another command.
+ */
+export function piLine(root = TOOL_ROOT) {
+  const command = process.env.HERDR_PI_COMMAND || 'pi'
+  return `& ${[command, '-e', join(root, 'pi', 'herdr-worker.ts')].map(one => `'${String(one).replaceAll("'", "''")}'`).join(' ')}`
+}
+
+/** The line a worker of `kind` starts by (not a launcher's: those start Claude workers). */
+function kindLine(kind, { model, permissionMode, launch, payload }) {
+  if (kind === 'claude') {
+    return launch ? launchLine(launch.argv, claudeArgs(TOOL_ROOT, { model, permissionMode })) : claudeLine(TOOL_ROOT, { model, permissionMode })
+  }
+  if (kind === 'grok') {
+    return grokLine({ permissionMode })
+  }
+  if (kind === 'pi') {
+    return piLine()
+  }
+  return `& '${process.execPath}' '${CLI_PATH}' codex-launch b64:${Buffer.from(JSON.stringify(payload)).toString('base64')}`
+}
+
+/** What a worker's pane gets in its environment for its kind: the Stop hook tells a Grok or pi worker by it. */
 function kindEnv(kind) {
-  return kind === 'grok' ? { HERDR_COMMANDER_KIND: 'grok' } : {}
+  return kind === 'grok' || kind === 'pi' ? { HERDR_COMMANDER_KIND: kind } : {}
 }
 
 /** What a Claude worker's line takes after `claude` (or after a launcher's command, which passes it on). */
@@ -1554,11 +1580,7 @@ async function openWorkerPane(ctx, ws, { kind, cwd, direction = 'right', name, m
   // The pane shell is PowerShell 5.1, which mangles embedded quotes in native
   // arguments; so the command line typed there carries no quoted payload. A
   // launcher's command stands for `claude` and passes the rest on to it.
-  const line = kind === 'claude'
-    ? (launch ? launchLine(launch.argv, claudeArgs(TOOL_ROOT, { model, permissionMode })) : claudeLine(TOOL_ROOT, { model, permissionMode }))
-    : kind === 'grok'
-      ? grokLine({ permissionMode })
-      : `& '${process.execPath}' '${CLI_PATH}' codex-launch b64:${Buffer.from(JSON.stringify({ role: 'worker', pane: paneId, workspace: ws })).toString('base64')}`
+  const line = kindLine(kind, { model, permissionMode, launch, payload: { role: 'worker', pane: paneId, workspace: ws } })
   await runJson(['pane', 'run', paneId, line])
   const detected = await waitForAgent(paneId, kind, Number(process.env.HERDR_BRIDGE_START_MS ?? 90000))
   if (detected) {
@@ -1576,11 +1598,7 @@ async function openWorkerPane(ctx, ws, { kind, cwd, direction = 'right', name, m
  */
 async function openWorkerTerminal(ctx, ws, { kind, cwd, name, model, permissionMode, herdrId, launch }) {
   const agentName = workerName(name, kind)
-  const line = kind === 'claude'
-    ? (launch ? launchLine(launch.argv, claudeArgs(TOOL_ROOT, { model, permissionMode })) : claudeLine(TOOL_ROOT, { model, permissionMode }))
-    : kind === 'grok'
-      ? grokLine({ permissionMode })
-      : `& '${process.execPath}' '${CLI_PATH}' codex-launch b64:${Buffer.from(JSON.stringify({ role: 'worker', workspace: ws })).toString('base64')}`
+  const line = kindLine(kind, { model, permissionMode, launch, payload: { role: 'worker', workspace: ws } })
   const env = { HERDR_COMMANDER_ROLE: 'worker', HERDR_COMMANDER_PARENT: ctx.from, ...kindEnv(kind), ...(launch?.env ?? {}) }
   const paneId = await hc.open({ from: ctx.from, cwd, env, line, name: agentName })
   const store = storeFor(ws)
@@ -1596,7 +1614,7 @@ async function openWorkerTerminal(ctx, ws, { kind, cwd, name, model, permissionM
 export async function spawn(ctx, { kind = 'claude', name, cwd, task, direction = 'right' }) {
   const ws = await requireMayStart(ctx)
   if (!WORKER_KINDS.includes(kind)) {
-    throw new BridgeError('bad_kind', 'kind must be claude, codex or grok')
+    throw new BridgeError('bad_kind', 'kind must be claude, codex, grok or pi')
   }
   const { paneId, agentName, detected } = await openWorkerPane(ctx, ws, { kind, cwd: cwd || process.cwd(), direction, name })
   if (!detected) {
@@ -1640,7 +1658,7 @@ function samePath(a, b) {
 export async function workerNew(ctx, { kind = 'claude', name, cwd, task, model, subagent_type: subagentType, description, forbid_cwd: forbidCwd, from_session: fromSession, permission_mode: permissionMode, launcher, params, ticket }) {
   const ws = await requireMayStart(ctx)
   if (!WORKER_KINDS.includes(kind)) {
-    throw new BridgeError('bad_kind', 'kind must be claude, codex or grok')
+    throw new BridgeError('bad_kind', 'kind must be claude, codex, grok or pi')
   }
   if (typeof task !== 'string' || task.trim() === '') {
     throw new BridgeError('bad_body', 'the first task is required')
@@ -1654,7 +1672,7 @@ export async function workerNew(ctx, { kind = 'claude', name, cwd, task, model, 
     throw new BridgeError('no_folder', `${dir} is not an existing folder`)
   }
   if (forbidCwd && samePath(dir, forbidCwd)) {
-    throw new BridgeError('same_folder', 'that is this session\'s own folder: use the Agent tool with subagent_type herdr-commander:claude-worker, herdr-commander:codex-worker or herdr-commander:grok-worker instead')
+    throw new BridgeError('same_folder', 'that is this session\'s own folder: use the Agent tool with subagent_type herdr-commander:claude-worker, herdr-commander:codex-worker, herdr-commander:grok-worker or herdr-commander:pi-worker instead')
   }
   const launch = launchFields(kind, launcher, params)
   // A worker works on a ticket: the one named (`ticket`, or a first line
@@ -1779,8 +1797,8 @@ function ticketGuide(job) {
     return ''
   }
   const cli = softly(() => tickets.refreshShim()) ?? CLI_PATH
-  if (worker.worker_kind === 'grok') {
-    // Grok has no herdr tools, and each run of the bridge's command line asks the person
+  if (worker.worker_kind === 'grok' || worker.worker_kind === 'pi') {
+    // Grok and pi have no herdr tools, and each run of the bridge's command line asks the person
     // (seen 2026-12-21: a one-word task held 5 minutes on it). The bridge keeps the
     // ticket itself: every reply of the worker goes into its log.
     return `This work is ticket ${id}. The bridge records your replies in it: you do not update it yourself.`

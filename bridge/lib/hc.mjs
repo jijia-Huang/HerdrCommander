@@ -114,6 +114,9 @@ export function kindOf(terminal) {
   if (app.includes('grok')) {
     return 'grok'
   }
+  if (app === 'pi' || app.startsWith('pi-')) {
+    return 'pi'
+  }
   return null
 }
 

@@ -63,7 +63,7 @@ describe('inside the herdr app (herdr-core)', () => {
 
     expect(world.commands).toEqual(['commander'])
     expect(world.tools).toEqual(['herdr_worker_spawn', ...TICKET_TOOL_NAMES])
-    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker'])
+    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker', 'pi-worker'])
     expect(world.bridge.filter(call => call.command === 'whereami')).toHaveLength(1)
     await $.command.run(command('commander'))
     expect(world.bridge.find(call => call.command === 'claim')?.flags).toEqual(['--pane', 't4', '--workspace', 'spX', '--role', 'plain'])
@@ -104,7 +104,7 @@ describe('inside the herdr app (herdr-core)', () => {
     const world = worldOf(on, { ...HERDR_ENV, ...HC_ENV })
     mock.clock(on)
     await $.session.start(SESSION)
-    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker'])
+    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker', 'pi-worker'])
     expect(world.bridge.some(call => call.command === 'whereami')).toBe(false)
   })
 })
@@ -135,7 +135,7 @@ describe('inside herdr', () => {
 
     expect(world.commands).toEqual(['commander'])
     expect(world.tools).toEqual(['herdr_worker_spawn', ...TICKET_TOOL_NAMES])
-    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker'])
+    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker', 'pi-worker'])
     const sections = (await $.prompt.compose(COMPOSE_INPUT)).sections
     expect(sections.map(section => section.id)).toEqual(['intro', 'herdr-commander:env'])
     expect(sections[1]?.text).toContain('herdr-commander:claude-worker')
@@ -1212,7 +1212,7 @@ describe('launchers', () => {
     const clock = mock.clock(on)
     world.replies.launchers = { launchers: [SKILLPOOL], errors: [] }
     await $.session.start(SESSION)
-    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker'])
+    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker', 'pi-worker'])
     await clock.advance(10)
     expect(world.bridge.filter(call => call.command === 'launchers')).toHaveLength(1)
     expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker', 'skillpool-h5-slot', 'skillpool-inanna-slot'])
@@ -1289,7 +1289,7 @@ describe('launchers', () => {
     world.failures.launchers = { code: 'error', message: 'boom' }
     await $.session.start(SESSION)
     await clock.advance(10)
-    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker'])
+    expect(world.agentTypes).toEqual(['claude-worker', 'codex-worker', 'grok-worker', 'pi-worker'])
   })
 })
 

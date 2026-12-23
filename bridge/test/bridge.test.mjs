@@ -1639,6 +1639,56 @@ test('a Grok worker\'s final reply, by the plugin\'s Stop hook, completes its jo
   assert.equal(done.messages.at(-1).text, 'FULL: two findings')
 })
 
+// pi workers ----------------------------------------------------------------------
+
+/** Runs the Stop hook as the pi extension (pi/herdr-worker.ts) does at a run's end. */
+function piStop(input, env = {}) {
+  return grokStop(input, { HERDR_COMMANDER_KIND: 'pi', ...env })
+}
+
+async function piWorker(task = 'review it') {
+  new Store('wA').setLease({ pane_id: 'wA:p1', kind: 'claude' })
+  const worker = await ops.workerNew(me, { kind: 'pi', cwd: dir, task, from_session: 'session-boss', permission_mode: 'acceptEdits' })
+  arrange({ agents: [...AGENTS, { ...NINE, agent: 'pi' }], nextPane: 'wA:p9', spawnAgent: 'pi' })
+  await ops.workerStart(me, { herdr_id: worker.worker.herdr_id })
+  return worker
+}
+
+test('a pi worker starts as pi with the plugin\'s pi extension, marked for it, and gets its work typed with how to answer', async () => {
+  const worker = await piWorker()
+  const split = calls().find(args => args[0] === 'pane' && args[1] === 'split')
+  assert.ok(split.includes('HERDR_COMMANDER_KIND=pi'))
+  const run = calls().find(args => args[0] === 'pane' && args[1] === 'run')
+  assert.match(run[3], /^& 'pi' '-e' '.+[\\/]pi[\\/]herdr-worker\.ts'$/)
+  assert.ok(existsSync(run[3].match(/'-e' '(.+)'$/)[1]), 'the extension it names is there')
+  const job = new Store('wA').getJob(worker.job.job_id)
+  assert.equal(job.status, 'sent')
+  const typed = prompts('wA:p9')[0][3]
+  assert.match(typed, /write the result in your reply and end your turn/)
+  assert.doesNotMatch(typed, /herdr_job_complete/)
+  assert.match(readFileSync(job.task_path, 'utf8'), /The bridge records your replies in it: you do not update it yourself\./)
+})
+
+test('a pi worker\'s run end, by its extension, completes its job; a cancelled or failed run says it stopped without an answer', async () => {
+  const worker = await piWorker()
+  await piStop({ kind: 'pi', reason: 'aborted', aborted: true, answer: '' })
+  let job = new Store('wA').getJob(worker.job.job_id)
+  assert.equal(job.status, 'sent')
+  assert.deepEqual([job.events.at(-1).type, job.events.at(-1).reason], ['stopped_without_answer', 'aborted'])
+  const printed = await piStop({ kind: 'pi', reason: 'answer', aborted: false, answer: 'FULL: no findings' })
+  assert.equal(printed, '')
+  job = new Store('wA').getJob(worker.job.job_id)
+  assert.deepEqual([job.status, job.completed_via], ['completed', 'answer'])
+  assert.equal(job.messages.at(-1).text, 'FULL: no findings')
+})
+
+test('a pi run that failed is reported with its error', async () => {
+  const worker = await piWorker()
+  await piStop({ kind: 'pi', reason: 'error: 429 rate limited', aborted: false, answer: '' })
+  const job = new Store('wA').getJob(worker.job.job_id)
+  assert.deepEqual([job.events.at(-1).type, job.events.at(-1).reason], ['stopped_without_answer', 'error: 429 rate limited'])
+})
+
 test('the Stop hook leaves a Claude worker\'s turn to its mod, and does nothing outside a worker', async () => {
   const grok = await grokWorker()
   await grokStop({ last_assistant_message: 'not from grok' }, { HERDR_COMMANDER_KIND: '' })
