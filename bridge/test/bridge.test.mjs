@@ -1721,7 +1721,9 @@ test('a pi worker that does not take its message in time: the job is marked stuc
     const job = new Store('wA').getJob(worker.job.job_id)
     assert.equal(job.status, 'delivery_unknown')
     assert.equal(job.error, ops.PI_STUCK_NOTE)
-    assert.equal(readdirSync(ops.piInbox('wA:p9')).length, 1, 'it waits there for pi')
+    assert.equal(readdirSync(ops.piInbox('wA:p9')).length, 0, 'withdrawn: it cannot reach another pi later')
+    await ops.stop(me, { target: worker.worker.herdr_id })
+    assert.equal(existsSync(ops.piInbox('wA:p9')), false, 'the inbox goes with its pane')
   } finally {
     delete process.env.HERDR_BRIDGE_PI_ACK_MS
   }

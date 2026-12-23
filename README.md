@@ -19,7 +19,7 @@ claude plugin install herdr-commander@herdr-commander
 
 裝好後所有 Claude session 都會載入它，但**不在 herdr 裡時完全不生效**（每個 hook 都先檢查 `HERDR_ENV`／`HERDR_PANE_ID`）。
 
-更新：版本號在 `.claude-plugin/plugin.json`（目前 `0.9.0`）。**只有改了版本號，`claude plugin update` 才會更新**；更新後在 session 內跑 `/reload-plugins`。
+更新：版本號在 `.claude-plugin/plugin.json`（目前 `0.9.1`）。**只有改了版本號，`claude plugin update` 才會更新**；更新後在 session 內跑 `/reload-plugins`。
 
 ```powershell
 claude plugin update herdr-commander@herdr-commander
@@ -201,7 +201,7 @@ commander 會以 `-s read-only` 啟動，`-WithDashboard` 會在下方開一個 
 - **送訊息**（任務、之後的 `SendMessage`）：不打字進 pane。bridge 把訊息本身（沒有工作單說明）寫成 `<runtime>\.pi-inbox\<pane>\*.json`，extension 每 0.4 秒取走並刪掉，用 `pi.sendUserMessage` 交給 pi。
   - pi 正在做事時用 steer：在目前的 tool 跑完後插進去。
   - 沒有長度限制，也不用補 Enter。
-  - 15 秒內沒被取走（`HERDR_BRIDGE_PI_ACK_MS`），job 記成 `delivery_unknown`（`PI_STUCK_NOTE`），不重送。訊息留在 inbox，pi 再起來時會拿到。
+  - 15 秒內沒被取走（`HERDR_BRIDGE_PI_ACK_MS`），job 記成 `delivery_unknown`（`PI_STUCK_NOTE`），不重送。訊息會收回，pi 沒看過；pane 編號可能重複使用，留著會送到別的 pi。關掉 worker 時 inbox 資料夾一起刪。
   - inbox 資料夾是 extension 啟動時建的。沒有這個資料夾（例如 pi 不是用這個 extension 開的），就照 Grok 的方式打字送。
 - **一輪的結束**：extension 在 `agent_settled`（pi 不會自己再跑下去了）把這一輪交給 `bridge/stop-hook.mjs`，再交給 `turnEnd`，跟 Claude worker 的 mod 回報走同一條路。交出的內容包括：
   - 最後回覆。
@@ -220,8 +220,9 @@ commander 會以 `-s read-only` 啟動，`-WithDashboard` 會在下方開一個 
   - Esc 取消 → `stopped_without_answer`（`aborted`）。
   - 背景 Explore 先回「Started…」→ `waiting_background`，結果回來後才 `completed`，回覆是檔案內容。
   - 提問對話框 → hc 狀態 `blocked`。
-  - `stop` 會關掉 pane。
-- **沒測**：herdr 本身（不是 app）的 backend。`pane.agent === 'pi'` 要看 herdr 自己的 pi 整合怎麼回報。
+  - `/new`、`/reload` 之後照樣收訊息、回報。
+  - `stop` 會關掉 pane，inbox 資料夾一起刪。
+- **沒測**：從 Claude 的 `Agent`／`SendMessage`／`TaskStop` 一路走到 pi 的完整流程（mod 只有單元測試，實機是直接叫 bridge）；herdr 本身（不是 app）的 backend。`pane.agent === 'pi'` 要看 herdr 自己的 pi 整合怎麼回報。
 
 ### 一個 workspace 一個 commander
 

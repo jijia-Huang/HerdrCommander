@@ -3,7 +3,7 @@
 // `byUser` is set only by the Claude mod's panel buttons (a person pressed
 // them); model-driven calls (MCP, the mod's tools) never set it.
 import { randomBytes } from 'node:crypto'
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 import * as hc from './hc.mjs'
@@ -441,7 +441,7 @@ async function deliver(paneId, kind, text) {
 export const STUCK_NOTE = 'it did not start working after the text went in and one more Enter: its screen may show a popup or a dialog, or the text may still sit in its input box'
 
 /** Why a pi worker's job is marked stuck: its extension did not take the message. */
-export const PI_STUCK_NOTE = 'pi did not take the message from its inbox: pi may have quit or be stuck starting; it takes the message when it runs again'
+export const PI_STUCK_NOTE = 'pi did not take the message in time, so it was withdrawn (pi never saw it): pi may have quit, or its screen may be stuck; look at its pane, then send it again'
 
 /** The folder a pi worker's extension (pi/herdr-worker.ts) takes its messages from; it makes the folder when it starts. */
 export function piInbox(paneId) {
@@ -452,7 +452,9 @@ export function piInbox(paneId) {
 /**
  * A pi worker's message: a file in its inbox, which its extension gives to pi
  * as a user message (a steer while pi is busy) and removes. Nothing is typed,
- * so no length limit and no Enter to press. Stuck when it is not taken in time.
+ * so no length limit and no Enter to press. One not taken in time is withdrawn
+ * and the job marked stuck: a message left there could reach another pi, since
+ * the herdr app may give a pane's address again.
  */
 async function deliverToPi(paneId, text) {
   const dir = piInbox(paneId)
@@ -468,7 +470,17 @@ async function deliverToPi(paneId, text) {
     }
     await new Promise(done => setTimeout(done, 200))
   }
-  return { nudged: false, stuck: existsSync(path), note: PI_STUCK_NOTE }
+  try {
+    unlinkSync(path)
+  } catch {
+    return { nudged: false } // taken just now
+  }
+  return { nudged: false, stuck: true, note: PI_STUCK_NOTE }
+}
+
+/** A closed pane's inbox goes with it. */
+function dropPiInbox(paneId) {
+  softly(() => rmSync(piInbox(paneId), { recursive: true, force: true }))
 }
 
 /**
@@ -2220,6 +2232,7 @@ export async function stop(ctx, { target }) {
     if (store.isOwned(hit.paneId)) {
       await runJson(['pane', 'close', hit.paneId]).catch(() => {})
       store.removeOwned(hit.paneId)
+      dropPiInbox(hit.paneId)
     }
   }
   if (hit.worker) {
@@ -2328,6 +2341,7 @@ export async function closePane(ctx, { pane }) {
   }
   await runJson(['pane', 'close', pane])
   store.removeOwned(pane)
+  dropPiInbox(pane)
   return { closed: pane }
 }
 

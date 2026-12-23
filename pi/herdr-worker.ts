@@ -15,7 +15,7 @@
 // which may load this extension too, never report or take messages.
 // @ts-nocheck
 import { spawn } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -117,30 +117,38 @@ export default function (pi) {
     }
     for (const name of names) {
       const path = join(inbox, name);
-      let text = "";
+      const taken = `${path}.taken`;
       try {
-        text = String(JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")).text ?? "");
-        unlinkSync(path);
+        renameSync(path, taken); // ours from here: the bridge withdraws only what still has its name
       } catch {
-        continue;
+        continue; // withdrawn just now
       }
-      if (text.trim() === "") continue;
-      promptAt = Date.now();
-      origins.add("herdr");
       try {
-        if (active) pi.sendUserMessage(text, { deliverAs: "steer" });
-        else pi.sendUserMessage(text);
-        active = true;
-      } catch {}
+        const text = String(JSON.parse(readFileSync(taken, "utf8")).text ?? "");
+        if (text.trim() !== "") {
+          // An idle pi starts a run with it; a busy one, or one just starting a run, takes it as a steer.
+          pi.sendUserMessage(text, { deliverAs: "steer" });
+          promptAt = Date.now();
+          origins.add("herdr");
+        }
+        unlinkSync(taken);
+      } catch {
+        try {
+          renameSync(taken, path); // pi did not take it: again next round
+        } catch {}
+        return;
+      }
     }
   }
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", async (event, ctx) => {
     if (ctx?.mode !== "tui" || !claim(WORKER_OWNER)) return;
     main = true;
     active = ctx?.isIdle?.() === false;
     if (inbox) {
       try {
+        // Nothing is sent before pi is up: what is there at the start was for an earlier pane of this address.
+        if (event?.reason === "startup") rmSync(inbox, { recursive: true, force: true });
         mkdirSync(inbox, { recursive: true });
       } catch {}
       if (!timer) {
@@ -151,11 +159,14 @@ export default function (pi) {
     send(true);
   });
 
-  pi.on("session_shutdown", () => {
+  pi.on("session_shutdown", (event) => {
     if (timer) clearInterval(timer);
     timer = null;
-    // An empty inbox goes with pi; one still holding a message stays for the next start.
-    if (main && inbox) {
+    // A new instance (/reload, /new, /resume) claims afresh.
+    if (globalThis[WORKER_OWNER] === me) delete globalThis[WORKER_OWNER];
+    if (globalThis[STATE_OWNER] === me) delete globalThis[STATE_OWNER];
+    // An empty inbox goes when pi quits (the bridge removes it when it closes the pane).
+    if (main && inbox && event?.reason === "quit") {
       try {
         rmdirSync(inbox);
       } catch {}

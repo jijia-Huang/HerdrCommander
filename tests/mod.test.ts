@@ -962,6 +962,28 @@ describe('Claude workers by Claude\'s cross-session messages', () => {
     expect(next.context?.[0]).toContain('finished job job-1. Its final reply:\nGROK: no findings')
   })
 
+  test('a pi worker starts by its own type, and its final reply comes back in the commander\'s news', async ($, on) => {
+    const world = worldOf(on, HERDR_ENV)
+    const clock = mock.clock(on)
+    on('prompt.submit', ($, e) => ({ text: e.text }) as never)
+    on('turn.complete', () => ({ text: '' }))
+    on('tool.call', () => NATIVE as never)
+    world.replies['worker-new'] = { ...NEW_WORKER, worker: { ...WORKER, worker_kind: 'pi' } }
+    const pi = { ...RUNNING, worker_kind: 'pi' }
+    const snap = (events: unknown[], status = 'sent', messages: unknown[] = []) => ({ agents: AGENTS, lease: null, jobs: [rawJob({ status, events, messages })], workers: [pi], panes_dir: 'C:/rt/wA/panes' })
+    world.replies.snapshot = snap([])
+    await $.session.start(SESSION)
+    await $.prompt.submit({ text: 'have pi review it' } as never)
+    const started = await $.tool.call({ ...CALLS.agent, subagent_type: 'herdr-commander:pi-worker' } as never)
+    expect(world.bridge.find(call => call.command === 'worker-new')?.args).toMatchObject({ kind: 'pi' })
+    expect(JSON.stringify(started)).toContain('with its final reply')
+    await clock.advance(10)
+    world.replies.snapshot = snap([{ seq: 2, type: 'completed', at: 't', via: 'answer', message_seq: 1 }], 'completed', [{ seq: 1, from: 'worker', text: 'PI: no findings', at: 't' }])
+    await clock.advance(3100)
+    const next = await $.tool.call({ tool: 'Monitor', description: 'wait', timeout_ms: 60000, command: 'until false; do sleep 1; done' } as never)
+    expect(next.context?.[0]).toContain('finished job job-1. Its final reply:\nPI: no findings')
+  })
+
   test('news held for a turn that ends with no further tool call comes as a prompt then; an idle pane gets it as a prompt at once', async ($, on) => {
     const world = worldOf(on, HERDR_ENV)
     const clock = mock.clock(on)
